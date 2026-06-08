@@ -52,7 +52,9 @@
 #include <wx/dir.h>
 #include <wx/filedlg.h>
 #include <wx/ffile.h>
+#include <wx/filename.h>
 #include "dialog_pcm.h"
+#include "dialogs/dialog_ai_assistant.h"
 #include <project/project_archiver.h>
 #include <project_tree_pane.h>
 #include <project_tree.h>
@@ -972,6 +974,29 @@ int KICAD_MANAGER_CONTROL::ShowPluginManager( const TOOL_EVENT& aEvent )
 }
 
 
+int KICAD_MANAGER_CONTROL::ShowAiAssistant( const TOOL_EVENT& aEvent )
+{
+    wxString projectInfo;
+
+    if( m_frame->IsProjectActive() )
+    {
+        wxString projectPath = m_frame->GetProjectFileName();
+        wxFileName fn( projectPath );
+        wxString projectName = fn.GetName();
+        projectInfo = wxString::Format( _( "Current Project:\n  Name: %s\n  Path: %s" ),
+                                        projectName, projectPath );
+    }
+    else
+    {
+        projectInfo = _( "No project loaded" );
+    }
+
+    DIALOG_AI_ASSISTANT dlg( m_frame, projectInfo );
+    dlg.ShowModal();
+    return 0;
+}
+
+
 void KICAD_MANAGER_CONTROL::setTransitions()
 {
     Go( &KICAD_MANAGER_CONTROL::NewProject,         KICAD_MANAGER_ACTIONS::newProject.MakeEvent() );
@@ -1008,4 +1033,5 @@ void KICAD_MANAGER_CONTROL::setTransitions()
     Go( &KICAD_MANAGER_CONTROL::Execute,            KICAD_MANAGER_ACTIONS::editOtherPCB.MakeEvent() );
 
     Go( &KICAD_MANAGER_CONTROL::ShowPluginManager,  KICAD_MANAGER_ACTIONS::showPluginManager.MakeEvent() );
+    Go( &KICAD_MANAGER_CONTROL::ShowAiAssistant,    KICAD_MANAGER_ACTIONS::showAiAssistant.MakeEvent() );
 }

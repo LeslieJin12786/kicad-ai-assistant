@@ -188,6 +188,12 @@ TOOL_ACTION KICAD_MANAGER_ACTIONS::showPluginManager( TOOL_ACTION_ARGS()
         .Tooltip( _( "Run Plugin and Content Manager" ) )
         .Icon( BITMAPS::icon_pcm_24 ) );
 
+TOOL_ACTION KICAD_MANAGER_ACTIONS::showAiAssistant( TOOL_ACTION_ARGS()
+        .Name( "kicad.Control.showAiAssistant" )
+        .Scope( AS_GLOBAL )
+        .FriendlyName( _( "AI Assistant" ) )
+        .Tooltip( _( "Open built-in AI assistant" ) ) );
+
 TOOL_ACTION KICAD_MANAGER_ACTIONS::openTextEditor( TOOL_ACTION_ARGS()
         .Name( "kicad.Control.openTextEditor" )
         .Scope( AS_GLOBAL )
