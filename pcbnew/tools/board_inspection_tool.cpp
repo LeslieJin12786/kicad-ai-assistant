@@ -35,6 +35,7 @@
 #include <pcb_painter.h>
 #include <connectivity/connectivity_data.h>
 #include <drc/drc_engine.h>
+#include <dialogs/dialog_ai_layout_analysis.h>
 #include <dialogs/dialog_board_statistics.h>
 #include <dialogs/dialog_book_reporter.h>
 #include <dialogs/panel_setup_rules_base.h>
@@ -160,9 +161,8 @@ int BOARD_INSPECTION_TOOL::AiLayoutAnalysis( const TOOL_EVENT& aEvent )
 {
     wxUnusedVar( aEvent );
 
-    wxMessageBox( _( "AI Layout Analysis triggered" ),
-                  _( "AI Layout Analysis" ),
-                  wxOK | wxICON_INFORMATION );
+    DIALOG_AI_LAYOUT_ANALYSIS dlg( m_frame );
+    dlg.ShowModal();
 
     return 0;
 }

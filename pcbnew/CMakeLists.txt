@@ -35,6 +35,7 @@ set( PCBNEW_DIALOGS
     dialogs/dialog_barcode_properties.cpp
     dialogs/dialog_barcode_properties_base.cpp
     dialogs/dialog_board_setup.cpp
+    dialogs/dialog_ai_layout_analysis.cpp
     dialogs/dialog_board_statistics.cpp
     dialogs/dialog_board_statistics_base.cpp
     dialogs/dialog_board_reannotate.cpp
