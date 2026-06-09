@@ -54,6 +54,7 @@ public:
      * Show dialog with board statistics.
      */
     int ShowBoardStatistics( const TOOL_EVENT& aEvent );
+    int AiLayoutAnalysis( const TOOL_EVENT& aEvent );
 
     ///< Highlight net belonging to the item under the cursor.
     int HighlightNet( const TOOL_EVENT& aEvent );

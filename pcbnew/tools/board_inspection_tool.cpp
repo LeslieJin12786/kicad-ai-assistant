@@ -156,6 +156,18 @@ int BOARD_INSPECTION_TOOL::ShowBoardStatistics( const TOOL_EVENT& aEvent )
 }
 
 
+int BOARD_INSPECTION_TOOL::AiLayoutAnalysis( const TOOL_EVENT& aEvent )
+{
+    wxUnusedVar( aEvent );
+
+    wxMessageBox( _( "AI Layout Analysis triggered" ),
+                  _( "AI Layout Analysis" ),
+                  wxOK | wxICON_INFORMATION );
+
+    return 0;
+}
+
+
 std::unique_ptr<DRC_ENGINE> BOARD_INSPECTION_TOOL::makeDRCEngine( bool* aCompileError,
                                                                   bool* aCourtyardError )
 {
@@ -2715,7 +2727,8 @@ void BOARD_INSPECTION_TOOL::setTransitions()
     Go( &BOARD_INSPECTION_TOOL::UpdateLocalRatsnest, PCB_ACTIONS::updateLocalRatsnest.MakeEvent() );
 
     Go( &BOARD_INSPECTION_TOOL::ShowBoardStatistics, PCB_ACTIONS::boardStatistics.MakeEvent() );
-    Go( &BOARD_INSPECTION_TOOL::InspectClearance,    PCB_ACTIONS::inspectClearance.MakeEvent() );
+    Go( &BOARD_INSPECTION_TOOL::AiLayoutAnalysis,  PCB_ACTIONS::aiLayoutAnalysis.MakeEvent() );
+    Go( &BOARD_INSPECTION_TOOL::InspectClearance,  PCB_ACTIONS::inspectClearance.MakeEvent() );
     Go( &BOARD_INSPECTION_TOOL::InspectConstraints,  PCB_ACTIONS::inspectConstraints.MakeEvent() );
     Go( &BOARD_INSPECTION_TOOL::DiffFootprint,       PCB_ACTIONS::diffFootprint.MakeEvent() );
     Go( &BOARD_INSPECTION_TOOL::ShowFootprintLinks,  PCB_ACTIONS::showFootprintAssociations.MakeEvent() );
