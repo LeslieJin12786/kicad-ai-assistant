@@ -102,14 +102,29 @@ private:
     wxString handlePin(  const wxString& aRef, const wxString& aPinNum ) const;
 
     wxString buildSchematicContextJson() const;
+    wxString buildSchematicContextSummary() const;
+
+    void onSettingsClicked( wxCommandEvent& aEvent );
+
+    /// Call LLM API with the given user message, return response text
+    wxString callLlmApi( const wxString& aUserMessage );
+
+    void loadSettings();
+    void saveSettings();
 
     // ---- In-memory caches ----
     std::map<wxString, CachedSymbol>  m_symbolCache;  // key = reference (uppercased)
     std::map<wxString, CachedNet>     m_netCache;     // key = net name
 
+    // ---- LLM settings ----
+    wxString m_apiEndpoint;
+    wxString m_apiKey;
+    wxString m_apiModel;
+
     wxTextCtrl*     m_chatDisplay;
     wxTextCtrl*     m_inputBox;
     wxButton*       m_analyzeBtn;
+    wxButton*       m_settingsBtn;
     wxButton*       m_sendBtn;
     SCH_EDIT_FRAME* m_frame;
     bool            m_contextLoaded;

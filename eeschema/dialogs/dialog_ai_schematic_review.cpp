@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <connection_graph.h>
 #include <erc/erc_settings.h>
+#include <kicad_curl/kicad_curl_easy.h>
 #include <marker_base.h>
 #include <sch_edit_frame.h>
 #include <sch_label.h>
@@ -36,8 +37,12 @@
 #include <nlohmann/json.hpp>
 
 #include <wx/button.h>
+#include <wx/file.h>
+#include <wx/filename.h>
 #include <wx/font.h>
 #include <wx/sizer.h>
+#include <wx/stattext.h>
+#include <wx/stdpaths.h>
 #include <wx/textctrl.h>
 
 
@@ -95,6 +100,10 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     } );
     buttonSizer->Add( jsonBtn, 0, wxRIGHT, 10 );
 
+    m_settingsBtn = new wxButton( this, wxID_ANY, _( "Settings" ) );
+    m_settingsBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_SCHEMATIC_REVIEW::onSettingsClicked, this );
+    buttonSizer->Add( m_settingsBtn, 0, wxRIGHT, 10 );
+
     wxButton* closeBtn = new wxButton( this, wxID_CLOSE, _( "Close" ) );
     closeBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
     {
@@ -107,6 +116,8 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     // Events
     m_sendBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_SCHEMATIC_REVIEW::onSendClicked, this );
     m_inputBox->Bind( wxEVT_TEXT_ENTER, &DIALOG_AI_SCHEMATIC_REVIEW::onInputEnter, this );
+
+    loadSettings();
 
     SetSizer( mainSizer );
     Layout();
@@ -348,6 +359,209 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::handlePin( const wxString& aRef, const wxSt
 }
 
 
+// ---- LLM API ----
+
+void DIALOG_AI_SCHEMATIC_REVIEW::loadSettings()
+{
+    wxFileName cfgFile( wxStandardPaths::Get().GetUserConfigDir(), wxT( "kicad_ai_settings.json" ) );
+    cfgFile.AppendDir( wxT( "kicad" ) );
+
+    if( !cfgFile.FileExists() )
+    {
+        m_apiEndpoint = wxT( "https://api.openai.com/v1/chat/completions" );
+        m_apiModel    = wxT( "gpt-4o" );
+        m_apiKey.Clear();
+        return;
+    }
+
+    wxFile file( cfgFile.GetFullPath() );
+    wxString content;
+    if( file.ReadAll( &content ) )
+    {
+        try
+        {
+            nlohmann::json j = nlohmann::json::parse( content.ToStdString() );
+            m_apiEndpoint = wxString::FromUTF8( j.value( "endpoint", "https://api.openai.com/v1/chat/completions" ) );
+            m_apiModel    = wxString::FromUTF8( j.value( "model", "gpt-4o" ) );
+            m_apiKey      = wxString::FromUTF8( j.value( "api_key", "" ) );
+        }
+        catch( ... )
+        {
+            m_apiEndpoint = wxT( "https://api.openai.com/v1/chat/completions" );
+            m_apiModel    = wxT( "gpt-4o" );
+        }
+    }
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::saveSettings()
+{
+    nlohmann::json j;
+    j["endpoint"] = m_apiEndpoint.ToStdString();
+    j["model"]    = m_apiModel.ToStdString();
+    j["api_key"]  = m_apiKey.ToStdString();
+
+    wxFileName cfgFile( wxStandardPaths::Get().GetUserConfigDir(), wxT( "kicad_ai_settings.json" ) );
+    cfgFile.AppendDir( wxT( "kicad" ) );
+    cfgFile.Mkdir( wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL );
+
+    wxFile file( cfgFile.GetFullPath(), wxFile::write );
+    file.Write( wxString::FromUTF8( j.dump( 2 ) ) );
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::onSettingsClicked( wxCommandEvent& aEvent )
+{
+    wxUnusedVar( aEvent );
+
+    wxDialog dlg( this, wxID_ANY, _( "AI API Settings" ), wxDefaultPosition, wxSize( 450, 220 ) );
+    wxBoxSizer* sz = new wxBoxSizer( wxVERTICAL );
+
+    wxFlexGridSizer* grid = new wxFlexGridSizer( 2, 5, 10 );
+    grid->AddGrowableCol( 1 );
+
+    grid->Add( new wxStaticText( &dlg, wxID_ANY, _( "API Endpoint:" ) ), 0, wxALIGN_CENTER_VERTICAL );
+    wxTextCtrl* epCtrl = new wxTextCtrl( &dlg, wxID_ANY, m_apiEndpoint );
+    grid->Add( epCtrl, 1, wxEXPAND );
+
+    grid->Add( new wxStaticText( &dlg, wxID_ANY, _( "Model:" ) ), 0, wxALIGN_CENTER_VERTICAL );
+    wxTextCtrl* mdCtrl = new wxTextCtrl( &dlg, wxID_ANY, m_apiModel );
+    grid->Add( mdCtrl, 1, wxEXPAND );
+
+    grid->Add( new wxStaticText( &dlg, wxID_ANY, _( "API Key:" ) ), 0, wxALIGN_CENTER_VERTICAL );
+    wxTextCtrl* keyCtrl = new wxTextCtrl( &dlg, wxID_ANY, m_apiKey, wxDefaultPosition,
+                                          wxDefaultSize, wxTE_PASSWORD );
+    grid->Add( keyCtrl, 1, wxEXPAND );
+
+    sz->Add( grid, 0, wxEXPAND | wxALL, 10 );
+
+    wxBoxSizer* btnSz = new wxBoxSizer( wxHORIZONTAL );
+    wxButton* saveBtn = new wxButton( &dlg, wxID_OK, _( "Save" ) );
+    btnSz->Add( saveBtn, 0, wxRIGHT, 10 );
+    btnSz->Add( new wxButton( &dlg, wxID_CANCEL, _( "Cancel" ) ), 0 );
+    sz->Add( btnSz, 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 10 );
+
+    dlg.SetSizer( sz );
+    if( dlg.ShowModal() == wxID_OK )
+    {
+        m_apiEndpoint = epCtrl->GetValue().Strip();
+        m_apiModel    = mdCtrl->GetValue().Strip();
+        m_apiKey      = keyCtrl->GetValue().Strip();
+        saveSettings();
+        appendChat( _( "AI" ), _( "Settings saved." ) );
+    }
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::buildSchematicContextSummary() const
+{
+    SCHEMATIC& sch = m_frame->Schematic();
+    SCH_SHEET_LIST sheetList = sch.Hierarchy();
+
+    wxString summary;
+    summary.Printf( _( "Schematic: %s\n"
+                       "Sheets: %d, Symbols: %d, Nets: %d\n\n" ),
+                    sch.GetFileName(),
+                    static_cast<int>( sheetList.size() ),
+                    static_cast<int>( m_symbolCache.size() ),
+                    static_cast<int>( m_netCache.size() ) );
+
+    summary += _( "--- Symbols ---\n" );
+    int count = 0;
+    for( const auto& [key, s] : m_symbolCache )
+    {
+        if( count++ >= 100 ) { summary += _( "... (truncated)\n" ); break; }
+        summary += wxString::Format( wxT( "%s: %s, %d pins, fp=%s, lib=%s\n" ),
+                                     s.ref, s.value,
+                                     static_cast<int>( s.pins.size() ),
+                                     s.footprint, s.libId );
+    }
+
+    summary += _( "\n--- Nets ---\n" );
+    count = 0;
+    for( const auto& [name, net] : m_netCache )
+    {
+        if( count++ >= 50 ) { summary += _( "... (truncated)\n" ); break; }
+        summary += wxString::Format( wxT( "%s: %d pins → " ), name,
+                                     static_cast<int>( net.pins.size() ) );
+        int pc = 0;
+        for( const auto& [ref, pins] : net.pinsByRef )
+        {
+            for( const CachedPin& cp : pins )
+            {
+                if( pc++ >= 10 ) break;
+                wxString dr = m_symbolCache.count( ref ) ?
+                        m_symbolCache.at( ref ).ref : ref;
+                summary += wxString::Format( wxT( "%s.%s " ), dr, cp.number );
+            }
+            if( pc >= 10 ) break;
+        }
+        summary += wxT( "\n" );
+    }
+
+    return summary;
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::callLlmApi( const wxString& aUserMessage )
+{
+    if( m_apiKey.IsEmpty() )
+        return _( "API key not configured. Click Settings to set your API key." );
+
+    if( !m_contextLoaded )
+        return _( "Load schematic context first (click \"Load Schematic Context\")." );
+
+    wxString systemPrompt = _( "You are a PCB schematic analysis assistant. "
+                               "Analyze the following schematic data and answer questions about it." );
+
+    nlohmann::json request;
+    request["model"]       = m_apiModel.ToStdString();
+    request["temperature"] = 0.3;
+    request["max_tokens"]  = 2000;
+    request["messages"]    = nlohmann::json::array();
+    request["messages"].push_back( {
+            { "role", "system" },
+            { "content", systemPrompt.ToStdString()
+                    + "\n\n" + buildSchematicContextSummary().ToStdString() }
+    } );
+    request["messages"].push_back( {
+            { "role", "user" },
+            { "content", aUserMessage.ToStdString() }
+    } );
+
+    std::string requestBody = request.dump();
+
+    KICAD_CURL_EASY curl;
+    curl.SetURL( m_apiEndpoint.ToStdString() );
+    curl.SetHeader( "Content-Type", "application/json" );
+    curl.SetHeader( "Authorization", "Bearer " + m_apiKey.ToStdString() );
+    curl.SetPostFields( requestBody );
+    curl.SetTimeout( 60 );
+
+    int result = curl.Perform();
+    if( result != 0 )
+        return wxString::Format( _( "API request failed: %s" ), curl.GetErrorText( result ) );
+
+    int httpCode = curl.GetResponseStatusCode();
+    if( httpCode != 200 )
+        return wxString::Format( _( "API error (HTTP %d):\n%s" ),
+                                 httpCode,
+                                 wxString::FromUTF8( curl.GetBuffer() ) );
+
+    try
+    {
+        nlohmann::json response = nlohmann::json::parse( curl.GetBuffer() );
+        wxString content = wxString::FromUTF8(
+                response["choices"][0]["message"]["content"].get<std::string>() );
+        return content;
+    }
+    catch( const std::exception& e )
+    {
+        return wxString::Format( _( "Failed to parse API response: %s" ), e.what() );
+    }
+}
+
+
 void DIALOG_AI_SCHEMATIC_REVIEW::onSendClicked( wxCommandEvent& aEvent )
 {
     wxUnusedVar( aEvent );
@@ -416,11 +630,20 @@ void DIALOG_AI_SCHEMATIC_REVIEW::onSendClicked( wxCommandEvent& aEvent )
     }
     else
     {
-        // Unrecognized — try as a find command (single word ref)
-        if( !input.Contains( wxT( " " ) ) )
-            response = handleFind( input );
+        // Unrecognized — send to LLM API if configured
+        if( m_apiKey.IsEmpty() )
+        {
+            // No API key: fall back to single-word find
+            if( !input.Contains( wxT( " " ) ) )
+                response = handleFind( input );
+            else
+                response = _( "Unknown command. Configure LLM in Settings, or type 'help'." );
+        }
         else
-            response = _( "Unknown command. Type 'help' for available commands." );
+        {
+            appendChat( _( "AI" ), _( "Thinking..." ) );
+            response = callLlmApi( input );
+        }
     }
 
     appendChat( _( "AI" ), response );
