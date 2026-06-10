@@ -16,6 +16,7 @@
 
 #include "dialog_ai_schematic_review.h"
 
+#include <algorithm>
 #include <connection_graph.h>
 #include <erc/erc_settings.h>
 #include <marker_base.h>
@@ -214,9 +215,18 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::buildSchematicContextJson() const
     j["schematic"]["total_hier_labels"]      = totalHlabels;
     j["schematic"]["total_sheet_pins"]       = totalSheetPins;
 
-    // ---- Symbol list (first 50 across all sheets) ----
+    // ---- Symbol list with pin details ----
     nlohmann::json symArr = nlohmann::json::array();
-    int symListed = 0;
+    // Collect net → pin connections map
+    struct PinConnection
+    {
+        wxString ref;
+        wxString pinNumber;
+        wxString pinName;
+        wxString pinType;
+    };
+    std::map<wxString, std::vector<PinConnection>> netPinMap;
+
     for( const SCH_SHEET_PATH& sheetPath : sheetList )
     {
         SCH_SCREEN* screen = sheetPath.LastScreen();
@@ -228,9 +238,6 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::buildSchematicContextJson() const
             if( item->Type() != SCH_SYMBOL_T )
                 continue;
 
-            if( symListed >= 50 )
-                break;
-
             SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
 
             nlohmann::json symObj;
@@ -239,14 +246,67 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::buildSchematicContextJson() const
             symObj["footprint"] = sym->GetField( FIELD_T::FOOTPRINT )->GetText().ToStdString();
             symObj["lib_id"]    = sym->GetSymbolIDAsString().ToStdString();
             symObj["unit_count"] = sym->GetUnitCount();
-            symObj["pins"]      = static_cast<int>( sym->GetPins().size() );
             symObj["sheet"]     = sheetPath.GetPageNumber().ToStdString();
 
+            // ---- Pin details ----
+            nlohmann::json pinsArr = nlohmann::json::array();
+            std::vector<SCH_PIN*> symPins = sym->GetPins( &sheetPath );
+
+            for( SCH_PIN* pin : symPins )
+            {
+                nlohmann::json pinObj;
+                pinObj["number"] = pin->GetNumber().ToStdString();
+                pinObj["name"]   = pin->GetName().ToStdString();
+                pinObj["type"]   = pin->GetElectricalTypeName().ToStdString();
+
+                wxString netName = pin->GetDefaultNetName( sheetPath );
+                pinObj["net"]    = netName.ToStdString();
+
+                pinsArr.push_back( pinObj );
+
+                // Aggregate into net map (use value for power symbols)
+                wxString symRef = sym->GetField( FIELD_T::REFERENCE )->GetText();
+                if( symRef.StartsWith( wxT( "#PWR" ) ) )
+                    symRef = sym->GetField( FIELD_T::VALUE )->GetText();
+
+                netPinMap[netName].push_back( {
+                        symRef,
+                        pin->GetNumber(),
+                        pin->GetName(),
+                        pin->GetElectricalTypeName()
+                } );
+            }
+
+            symObj["pins"] = pinsArr;
+            symObj["pin_count"] = static_cast<int>( symPins.size() );
+
             symArr.push_back( symObj );
-            symListed++;
         }
     }
     j["symbols"] = symArr;
+
+    // ---- Net connectivity ----
+    nlohmann::json netArr = nlohmann::json::array();
+    for( const auto& [netName, connections] : netPinMap )
+    {
+        nlohmann::json netObj;
+        netObj["name"]    = netName.ToStdString();
+        netObj["pin_count"] = static_cast<int>( connections.size() );
+
+        nlohmann::json connArr = nlohmann::json::array();
+        for( const PinConnection& pc : connections )
+        {
+            nlohmann::json connObj;
+            connObj["ref"]       = pc.ref.ToStdString();
+            connObj["pin"]       = pc.pinNumber.ToStdString();
+            connObj["pin_name"]  = pc.pinName.ToStdString();
+            connObj["pin_type"]  = pc.pinType.ToStdString();
+            connArr.push_back( connObj );
+        }
+        netObj["connections"] = connArr;
+        netArr.push_back( netObj );
+    }
+    j["nets"] = netArr;
 
     // ---- Global labels list ----
     nlohmann::json glabelArr = nlohmann::json::array();
@@ -514,6 +574,81 @@ void DIALOG_AI_SCHEMATIC_REVIEW::onAnalyzeClicked( wxCommandEvent& aEvent )
                              _( "Errors:" ), ercErrors,
                              _( "Warnings:" ), ercWarnings,
                              _( "Exclusions:" ), ercExclusions );
+
+    // ---- Pin connectivity summary ----
+    // Collect net info from all symbols
+    struct ConnInfo { wxString ref; wxString pinNum; wxString pinName; wxString pinType; };
+    std::map<wxString, std::vector<ConnInfo>> netConns;
+
+    for( const SCH_SHEET_PATH& sheetPath : sheetList )
+    {
+        SCH_SCREEN* screen = sheetPath.LastScreen();
+        if( !screen )
+            continue;
+
+        for( SCH_ITEM* item : screen->Items() )
+        {
+            if( item->Type() != SCH_SYMBOL_T )
+                continue;
+
+            SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
+            wxString symRef = sym->GetField( FIELD_T::REFERENCE )->GetText();
+            // For power symbols with no real reference, use the value field instead
+            if( symRef.StartsWith( wxT( "#PWR" ) ) )
+                symRef = sym->GetField( FIELD_T::VALUE )->GetText();
+
+            for( SCH_PIN* pin : sym->GetPins( &sheetPath ) )
+            {
+                wxString netName = pin->GetDefaultNetName( sheetPath );
+                netConns[netName].push_back( {
+                        symRef,
+                        pin->GetNumber(),
+                        pin->GetName(),
+                        pin->GetElectricalTypeName()
+                } );
+            }
+        }
+    }
+
+    msg += wxString::Format( wxT( "\n%s\n"
+                                  "  %-20s %d\n" ),
+                             _( "Pin Connectivity:" ),
+                             _( "Signal nets:" ),
+                             static_cast<int>( netConns.size() ) );
+
+    // Show top nets by pin count (up to 15)
+    std::vector<std::pair<wxString, std::vector<ConnInfo>>> sortedNets(
+            netConns.begin(), netConns.end() );
+    std::sort( sortedNets.begin(), sortedNets.end(),
+               []( const auto& a, const auto& b )
+               { return a.second.size() > b.second.size(); } );
+
+    int netShown = 0;
+    for( const auto& [netName, conns] : sortedNets )
+    {
+        if( netShown >= 15 )
+            break;
+
+        msg += wxString::Format( wxT( "  %-20s %d pins: " ),
+                                 netName, static_cast<int>( conns.size() ) );
+
+        // Show first few connections
+        for( size_t ci = 0; ci < conns.size() && ci < 6; ci++ )
+        {
+            msg += wxString::Format( wxT( "%s.%s" ),
+                                     conns[ci].ref, conns[ci].pinNum );
+            if( ci + 1 < conns.size() && ci < 5 )
+                msg += wxT( ", " );
+        }
+        if( conns.size() > 6 )
+            msg += wxString::Format( wxT( " ..." ) );
+
+        msg += wxT( "\n" );
+        netShown++;
+    }
+    if( netShown < static_cast<int>( netConns.size() ) )
+        msg += wxString::Format( wxT( "  ... (%d more nets)\n" ),
+                                 static_cast<int>( netConns.size() ) - netShown );
 
     wxString jsonStr = buildSchematicContextJson();
     msg += wxT( "\n\nJSON Context:\n" ) + jsonStr;
