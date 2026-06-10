@@ -25,19 +25,57 @@
 #define DIALOG_AI_SCHEMATIC_REVIEW_H
 
 #include <dialog_shim.h>
+#include <map>
+#include <vector>
 
 #include <wx/event.h>
+#include <wx/string.h>
 
 class SCH_EDIT_FRAME;
+class SCH_PIN;
+class SCH_SYMBOL;
+class SCH_SHEET_PATH;
 class wxButton;
 class wxTextCtrl;
+
+
+/// Cached pin data for a single pin
+struct CachedPin
+{
+    wxString number;
+    wxString name;
+    wxString type;
+    wxString net;
+};
+
+
+/// Cached symbol data
+struct CachedSymbol
+{
+    wxString ref;
+    wxString value;
+    wxString footprint;
+    wxString libId;
+    wxString sheet;
+    int      unitCount = 0;
+    std::vector<CachedPin> pins;
+};
+
+
+/// Cached net data
+struct CachedNet
+{
+    wxString name;
+    std::vector<CachedPin> pins;
+    /// ref → pin list, for per-net lookup
+    std::map<wxString, std::vector<CachedPin>> pinsByRef;
+};
 
 
 /**
  * Dialog for AI-powered analysis of the current schematic.
  *
- * Extracts and displays schematic context data (sheet hierarchy, symbols,
- * labels, nets, ERC status) for future AI-assisted review features.
+ * Provides a conversational interface: user can query symbols, nets, and pins.
  */
 class DIALOG_AI_SCHEMATIC_REVIEW : public DIALOG_SHIM
 {
@@ -47,12 +85,34 @@ public:
 
 private:
     void onAnalyzeClicked( wxCommandEvent& aEvent );
+    void onSendClicked( wxCommandEvent& aEvent );
+    void onInputEnter( wxCommandEvent& aEvent );
+
+    /// Rebuild all in-memory caches from the current schematic
+    void rebuildContextCache();
+
+    /// Display chat-style message in result area
+    void appendChat( const wxString& aRole, const wxString& aMessage );
+
+    /// Command handlers (return response text)
+    wxString handleHelp() const;
+    wxString handleSummary() const;
+    wxString handleFind( const wxString& aRef ) const;
+    wxString handleNet(  const wxString& aNetName ) const;
+    wxString handlePin(  const wxString& aRef, const wxString& aPinNum ) const;
 
     wxString buildSchematicContextJson() const;
 
-    wxTextCtrl*     m_resultText;
+    // ---- In-memory caches ----
+    std::map<wxString, CachedSymbol>  m_symbolCache;  // key = reference (uppercased)
+    std::map<wxString, CachedNet>     m_netCache;     // key = net name
+
+    wxTextCtrl*     m_chatDisplay;
+    wxTextCtrl*     m_inputBox;
     wxButton*       m_analyzeBtn;
+    wxButton*       m_sendBtn;
     SCH_EDIT_FRAME* m_frame;
+    bool            m_contextLoaded;
 };
 
 #endif // DIALOG_AI_SCHEMATIC_REVIEW_H

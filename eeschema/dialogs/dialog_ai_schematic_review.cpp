@@ -22,7 +22,6 @@
 #include <marker_base.h>
 #include <sch_edit_frame.h>
 #include <sch_label.h>
-#include <template_fieldnames.h>
 #include <sch_line.h>
 #include <sch_marker.h>
 #include <sch_pin.h>
@@ -31,6 +30,7 @@
 #include <sch_sheet_path.h>
 #include <sch_symbol.h>
 #include <schematic.h>
+#include <template_fieldnames.h>
 #include <title_block.h>
 
 #include <nlohmann/json.hpp>
@@ -43,28 +43,57 @@
 
 DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent ) :
         DIALOG_SHIM( aParent, wxID_ANY, _( "AI Schematic Review" ),
-                     wxDefaultPosition, wxSize( 550, 450 ),
+                     wxDefaultPosition, wxSize( 600, 500 ),
                      wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER ),
-        m_frame( aParent )
+        m_frame( aParent ),
+        m_contextLoaded( false )
 {
     wxBoxSizer* mainSizer = new wxBoxSizer( wxVERTICAL );
 
-    m_resultText = new wxTextCtrl( this, wxID_ANY, wxEmptyString,
-                                   wxDefaultPosition, wxDefaultSize,
-                                   wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 );
+    // Chat display area
+    m_chatDisplay = new wxTextCtrl( this, wxID_ANY, wxEmptyString,
+                                    wxDefaultPosition, wxDefaultSize,
+                                    wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 );
 
     wxFont monoFont( 10, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL );
-    m_resultText->SetFont( monoFont );
-    m_resultText->SetValue( _( "Click \"Analyze Current Schematic\" to start.\n"
-                               "It will extract schematic context data for future AI review." ) );
+    m_chatDisplay->SetFont( monoFont );
+    m_chatDisplay->SetValue( _( "Click \"Load Schematic Context\" to begin.\n"
+                                "Then try commands: find <ref>, net <name>, pin <ref> <num>, "
+                                "help, summary\n" ) );
+    m_chatDisplay->SetMinSize( wxSize( -1, 250 ) );
 
-    mainSizer->Add( m_resultText, 1, wxEXPAND | wxALL, 10 );
+    mainSizer->Add( m_chatDisplay, 1, wxEXPAND | wxALL, 10 );
 
+    // Input area
+    wxBoxSizer* inputSizer = new wxBoxSizer( wxHORIZONTAL );
+
+    m_inputBox = new wxTextCtrl( this, wxID_ANY, wxEmptyString,
+                                 wxDefaultPosition, wxDefaultSize,
+                                 wxTE_PROCESS_ENTER );
+    m_inputBox->SetHint( _( "Type a command (help for list)..." ) );
+    inputSizer->Add( m_inputBox, 1, wxEXPAND | wxRIGHT, 5 );
+
+    m_sendBtn = new wxButton( this, wxID_ANY, _( "Send" ) );
+    inputSizer->Add( m_sendBtn, 0, wxEXPAND );
+
+    mainSizer->Add( inputSizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10 );
+
+    // Bottom buttons
     wxBoxSizer* buttonSizer = new wxBoxSizer( wxHORIZONTAL );
 
-    m_analyzeBtn = new wxButton( this, wxID_ANY, _( "Analyze Current Schematic" ) );
+    m_analyzeBtn = new wxButton( this, wxID_ANY, _( "Load Schematic Context" ) );
     m_analyzeBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_SCHEMATIC_REVIEW::onAnalyzeClicked, this );
     buttonSizer->Add( m_analyzeBtn, 0, wxRIGHT, 10 );
+
+    wxButton* jsonBtn = new wxButton( this, wxID_ANY, _( "Show JSON" ) );
+    jsonBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
+    {
+        if( !m_contextLoaded )
+            appendChat( _( "AI" ), _( "Context not loaded. Click \"Load Schematic Context\" first." ) );
+        else
+            appendChat( _( "JSON" ), buildSchematicContextJson() );
+    } );
+    buttonSizer->Add( jsonBtn, 0, wxRIGHT, 10 );
 
     wxButton* closeBtn = new wxButton( this, wxID_CLOSE, _( "Close" ) );
     closeBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
@@ -75,8 +104,13 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
 
     mainSizer->Add( buttonSizer, 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 10 );
 
+    // Events
+    m_sendBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_SCHEMATIC_REVIEW::onSendClicked, this );
+    m_inputBox->Bind( wxEVT_TEXT_ENTER, &DIALOG_AI_SCHEMATIC_REVIEW::onInputEnter, this );
+
     SetSizer( mainSizer );
     Layout();
+    m_inputBox->SetFocus();
 
     finishDialogSettings();
 }
@@ -87,6 +121,318 @@ DIALOG_AI_SCHEMATIC_REVIEW::~DIALOG_AI_SCHEMATIC_REVIEW()
 }
 
 
+void DIALOG_AI_SCHEMATIC_REVIEW::appendChat( const wxString& aRole, const wxString& aMessage )
+{
+    m_chatDisplay->AppendText( wxString::Format( wxT( "%s> %s\n\n" ), aRole, aMessage ) );
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::rebuildContextCache()
+{
+    m_symbolCache.clear();
+    m_netCache.clear();
+
+    SCHEMATIC& sch = m_frame->Schematic();
+    SCH_SHEET_LIST sheetList = sch.Hierarchy();
+
+    for( const SCH_SHEET_PATH& sheetPath : sheetList )
+    {
+        SCH_SCREEN* screen = sheetPath.LastScreen();
+        if( !screen )
+            continue;
+
+        for( SCH_ITEM* item : screen->Items() )
+        {
+            if( item->Type() != SCH_SYMBOL_T )
+                continue;
+
+            SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
+
+            wxString ref = sym->GetField( FIELD_T::REFERENCE )->GetText();
+            wxString key = ref.Upper();
+
+            // For power symbols, use value as the key (e.g. "VCC", "GND")
+            if( ref.StartsWith( wxT( "#PWR" ) ) )
+                key = sym->GetField( FIELD_T::VALUE )->GetText().Upper();
+
+            CachedSymbol cached;
+            cached.ref       = ref;
+            cached.value     = sym->GetField( FIELD_T::VALUE )->GetText();
+            cached.footprint = sym->GetField( FIELD_T::FOOTPRINT )->GetText();
+            cached.libId     = sym->GetSymbolIDAsString();
+            cached.sheet     = sheetPath.GetPageNumber();
+            cached.unitCount = sym->GetUnitCount();
+
+            for( SCH_PIN* pin : sym->GetPins( &sheetPath ) )
+            {
+                CachedPin cp;
+                cp.number = pin->GetNumber();
+                cp.name   = pin->GetName();
+                cp.type   = pin->GetElectricalTypeName();
+                cp.net    = pin->GetDefaultNetName( sheetPath );
+                cached.pins.push_back( cp );
+
+                // Add to net cache
+                m_netCache[cp.net].name = cp.net;
+                m_netCache[cp.net].pins.push_back( cp );
+                m_netCache[cp.net].pinsByRef[key].push_back( cp );
+            }
+
+            m_symbolCache[key] = cached;
+        }
+    }
+
+    m_contextLoaded = true;
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::onAnalyzeClicked( wxCommandEvent& aEvent )
+{
+    wxUnusedVar( aEvent );
+
+    rebuildContextCache();
+
+    wxString msg;
+    msg.Printf( _( "Schematic context loaded.\n"
+                   "%d symbols, %d nets indexed.\n"
+                   "Try: find <ref>, net <name>, pin <ref> <num>, help, summary" ),
+                static_cast<int>( m_symbolCache.size() ),
+                static_cast<int>( m_netCache.size() ) );
+    appendChat( _( "AI" ), msg );
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::handleHelp() const
+{
+    return _( "Available commands:\n"
+              "  find <ref>     — Show component details and pin connections\n"
+              "  net <name>     — Show all connections on a net\n"
+              "  pin <ref> <num> — Show a specific pin's details\n"
+              "  summary        — Show schematic overview\n"
+              "  json           — Output full JSON context\n"
+              "  clear          — Clear display\n"
+              "  help           — Show this help" );
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::handleSummary() const
+{
+    SCHEMATIC& sch = m_frame->Schematic();
+    SCH_SHEET_LIST sheetList = sch.Hierarchy();
+
+    int totalSyms = 0, totalWires = 0, totalPins = 0;
+    for( const SCH_SHEET_PATH& sp : sheetList )
+    {
+        SCH_SCREEN* sc = sp.LastScreen();
+        if( !sc ) continue;
+        for( SCH_ITEM* item : sc->Items() )
+        {
+            switch( item->Type() )
+            {
+            case SCH_SYMBOL_T:
+                totalSyms++;
+                totalPins += static_cast<int>(
+                        static_cast<SCH_SYMBOL*>( item )->GetPins().size() );
+                break;
+            case SCH_LINE_T:
+                if( static_cast<SCH_LINE*>( item )->GetLayer() == LAYER_WIRE )
+                    totalWires++;
+                break;
+            default: break;
+            }
+        }
+    }
+
+    return wxString::Format(
+            _( "Schematic overview:\n"
+               "  Sheets:  %d\n"
+               "  Symbols: %d (%d cached)\n"
+               "  Pins:    %d\n"
+               "  Wires:   %d\n"
+               "  Nets:    %d" ),
+            static_cast<int>( sheetList.size() ),
+            totalSyms,
+            static_cast<int>( m_symbolCache.size() ),
+            totalPins,
+            totalWires,
+            static_cast<int>( m_netCache.size() ) );
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::handleFind( const wxString& aRef ) const
+{
+    auto it = m_symbolCache.find( aRef.Upper() );
+    if( it == m_symbolCache.end() )
+        return wxString::Format( _( "Symbol '%s' not found." ), aRef );
+
+    const CachedSymbol& s = it->second;
+
+    wxString result;
+    result.Printf( wxT( "%s: %s\n  Footprint: %-30s  Lib: %s\n  Sheet: %-8s  Pins: %d" ),
+                   s.ref, s.value, s.footprint.IsEmpty() ? _( "(none)" ) : s.footprint,
+                   s.libId, s.sheet, static_cast<int>( s.pins.size() ) );
+
+    result += wxT( "\n\n  Pin connections:" );
+    for( const CachedPin& p : s.pins )
+    {
+        result += wxString::Format( wxT( "\n    %-6s %-20s [%s] → %s" ),
+                                    p.number, p.name, p.type, p.net );
+    }
+
+    return result;
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::handleNet( const wxString& aNetName ) const
+{
+    auto it = m_netCache.find( aNetName );
+    if( it == m_netCache.end() )
+        return wxString::Format( _( "Net '%s' not found." ), aNetName );
+
+    const CachedNet& n = it->second;
+
+    wxString result;
+    const int maxShow = 30;
+    int shown = 0;
+
+    result.Printf( _( "Net %s: %d pins" ),
+                   n.name, static_cast<int>( n.pins.size() ) );
+
+    // Show connections grouped by reference
+    for( const auto& [ref, pins] : n.pinsByRef )
+    {
+        if( shown >= maxShow ) break;
+
+        // Use display name (try to find cached symbol for value)
+        wxString displayRef = ref;
+        auto symIt = m_symbolCache.find( ref );
+        if( symIt != m_symbolCache.end() && !symIt->second.value.IsEmpty() )
+            displayRef = symIt->second.ref;
+
+        for( const CachedPin& p : pins )
+        {
+            if( shown >= maxShow ) break;
+            result += wxString::Format( wxT( "\n    %s.%-4s %-16s [%s]" ),
+                                        displayRef, p.number, p.name, p.type );
+            shown++;
+        }
+    }
+
+    if( shown < static_cast<int>( n.pins.size() ) )
+        result += wxString::Format( wxT( "\n    ... (%d more pins)" ),
+                                    static_cast<int>( n.pins.size() ) - shown );
+
+    return result;
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::handlePin( const wxString& aRef, const wxString& aPinNum ) const
+{
+    auto it = m_symbolCache.find( aRef.Upper() );
+    if( it == m_symbolCache.end() )
+        return wxString::Format( _( "Symbol '%s' not found." ), aRef );
+
+    const CachedSymbol& s = it->second;
+
+    for( const CachedPin& p : s.pins )
+    {
+        if( p.number == aPinNum )
+            return wxString::Format( wxT( "%s Pin %s:\n"
+                                          "  Name: %s\n"
+                                          "  Type: %s\n"
+                                          "  Net:  %s" ),
+                                     s.ref, p.number, p.name, p.type, p.net );
+    }
+
+    return wxString::Format( _( "Pin %s not found on %s." ), aPinNum, s.ref );
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::onSendClicked( wxCommandEvent& aEvent )
+{
+    wxUnusedVar( aEvent );
+
+    wxString input = m_inputBox->GetValue().Strip( wxString::both );
+
+    if( input.IsEmpty() )
+        return;
+
+    appendChat( _( "You" ), input );
+    m_inputBox->Clear();
+
+    if( !m_contextLoaded )
+    {
+        appendChat( _( "AI" ), _( "Context not loaded. Click \"Load Schematic Context\" first." ) );
+        return;
+    }
+
+    // Parse command
+    wxString cmd = input.BeforeFirst( ' ' ).Lower();
+    wxString args = input.AfterFirst( ' ' );
+    args.Trim( false );
+
+    wxString response;
+
+    if( cmd == wxT( "help" ) )
+    {
+        response = handleHelp();
+    }
+    else if( cmd == wxT( "summary" ) || cmd == wxT( "overview" ) )
+    {
+        response = handleSummary();
+    }
+    else if( cmd == wxT( "find" ) || cmd == wxT( "ref" ) || cmd == wxT( "symbol" ) )
+    {
+        if( args.IsEmpty() )
+            response = _( "Usage: find <reference>  (e.g. find U1)" );
+        else
+            response = handleFind( args );
+    }
+    else if( cmd == wxT( "net" ) )
+    {
+        if( args.IsEmpty() )
+            response = _( "Usage: net <name>  (e.g. net VCC)" );
+        else
+            response = handleNet( args );
+    }
+    else if( cmd == wxT( "pin" ) )
+    {
+        wxString ref = args.BeforeFirst( ' ' );
+        wxString pinNum = args.AfterFirst( ' ' );
+        pinNum.Trim( false );
+        if( ref.IsEmpty() || pinNum.IsEmpty() )
+            response = _( "Usage: pin <ref> <number>  (e.g. pin U1 14)" );
+        else
+            response = handlePin( ref, pinNum );
+    }
+    else if( cmd == wxT( "json" ) )
+    {
+        response = buildSchematicContextJson();
+    }
+    else if( cmd == wxT( "clear" ) )
+    {
+        m_chatDisplay->Clear();
+        return;
+    }
+    else
+    {
+        // Unrecognized — try as a find command (single word ref)
+        if( !input.Contains( wxT( " " ) ) )
+            response = handleFind( input );
+        else
+            response = _( "Unknown command. Type 'help' for available commands." );
+    }
+
+    appendChat( _( "AI" ), response );
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::onInputEnter( wxCommandEvent& aEvent )
+{
+    onSendClicked( aEvent );
+}
+
+
 wxString DIALOG_AI_SCHEMATIC_REVIEW::buildSchematicContextJson() const
 {
     SCHEMATIC& sch = m_frame->Schematic();
@@ -94,7 +440,6 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::buildSchematicContextJson() const
     nlohmann::json j;
     j["type"] = "schematic_context";
 
-    // ---- Basic info ----
     wxFileName fn( sch.GetFileName() );
     j["schematic"]["filename"] = fn.GetFullName().ToStdString();
 
@@ -103,555 +448,165 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::buildSchematicContextJson() const
     j["schematic"]["date"]      = tb.GetDate().ToStdString();
     j["schematic"]["revision"]  = tb.GetRevision().ToStdString();
 
-    // ---- Sheet hierarchy ----
     SCH_SHEET_LIST sheetList = sch.Hierarchy();
     int sheetCount = static_cast<int>( sheetList.size() );
     j["schematic"]["sheet_count"] = sheetCount;
 
+    // Sheet hierarchy
     nlohmann::json sheetsArr = nlohmann::json::array();
-    int totalSymbols  = 0;
-    int totalWires    = 0;
-    int totalBuses    = 0;
-    int totalJunctions = 0;
-    int totalLabels   = 0;
-    int totalGlabels   = 0;
-    int totalHlabels   = 0;
-    int totalSheetPins = 0;
-    int totalPins      = 0;
+    int totalSymbols = 0, totalWires = 0, totalBuses = 0, totalJunctions = 0;
+    int totalLabels = 0, totalGlabels = 0, totalHlabels = 0, totalSheetPins = 0, totalPins = 0;
 
     for( const SCH_SHEET_PATH& sheetPath : sheetList )
     {
         nlohmann::json sheetObj;
-        sheetObj["page"]       = sheetPath.GetPageNumber().ToStdString();
+        sheetObj["page"] = sheetPath.GetPageNumber().ToStdString();
 
         SCH_SCREEN* screen = sheetPath.LastScreen();
         if( !screen )
             continue;
 
-        int symCount = 0;
-        int wireCount = 0;
-        int busCount  = 0;
-        int junctionCount = 0;
-        int labelCount = 0;
-        int glabelCount = 0;
-        int hlabelCount = 0;
-        int sheetPinCount = 0;
-        int pinCount   = 0;
+        int symCount = 0, wireCount = 0, busCount = 0, junctionCount = 0;
+        int labelCount = 0, glabelCount = 0, hlabelCount = 0, sheetPinCount = 0, pinCount = 0;
 
         for( SCH_ITEM* item : screen->Items() )
         {
             switch( item->Type() )
             {
             case SCH_SYMBOL_T:
-            {
-                SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
                 symCount++;
-                pinCount += static_cast<int>( sym->GetPins().size() );
+                pinCount += static_cast<int>(
+                        static_cast<SCH_SYMBOL*>( item )->GetPins().size() );
                 break;
-            }
             case SCH_LINE_T:
-            {
-                SCH_LINE* line = static_cast<SCH_LINE*>( item );
-                if( line->GetLayer() == LAYER_WIRE )
-                    wireCount++;
-                else if( line->GetLayer() == LAYER_BUS )
-                    busCount++;
+                if( static_cast<SCH_LINE*>( item )->GetLayer() == LAYER_WIRE ) wireCount++;
+                else if( static_cast<SCH_LINE*>( item )->GetLayer() == LAYER_BUS ) busCount++;
                 break;
-            }
-            case SCH_JUNCTION_T:
-                junctionCount++;
-                break;
-            case SCH_LABEL_T:
-                labelCount++;
-                totalLabels++;
-                break;
-            case SCH_GLOBAL_LABEL_T:
-                glabelCount++;
-                totalGlabels++;
-                break;
-            case SCH_HIER_LABEL_T:
-                hlabelCount++;
-                totalHlabels++;
-                break;
-            case SCH_SHEET_PIN_T:
-                sheetPinCount++;
-                totalSheetPins++;
-                break;
-            case SCH_SHEET_T:
-                // Sub-sheet symbol — not counted here, handled by sheet list
-                break;
-            default:
-                break;
+            case SCH_JUNCTION_T:      junctionCount++;  break;
+            case SCH_LABEL_T:         labelCount++;     totalLabels++;    break;
+            case SCH_GLOBAL_LABEL_T:  glabelCount++;    totalGlabels++;   break;
+            case SCH_HIER_LABEL_T:    hlabelCount++;    totalHlabels++;   break;
+            case SCH_SHEET_PIN_T:     sheetPinCount++;  totalSheetPins++; break;
+            default: break;
             }
         }
 
-        sheetObj["symbols"]   = symCount;
-        sheetObj["wires"]     = wireCount;
-        sheetObj["buses"]     = busCount;
-        sheetObj["junctions"] = junctionCount;
-        sheetObj["labels"]    = labelCount;
-        sheetObj["global_labels"]      = glabelCount;
+        sheetObj["symbols"] = symCount;  sheetObj["wires"] = wireCount;
+        sheetObj["buses"] = busCount;    sheetObj["junctions"] = junctionCount;
+        sheetObj["labels"] = labelCount; sheetObj["global_labels"] = glabelCount;
         sheetObj["hierarchical_labels"] = hlabelCount;
         sheetObj["sheet_pins"] = sheetPinCount;
-        sheetObj["pins"]       = pinCount;
+        sheetObj["pins"] = pinCount;
 
         sheetsArr.push_back( sheetObj );
-
-        totalSymbols   += symCount;
-        totalWires     += wireCount;
-        totalBuses     += busCount;
-        totalJunctions += junctionCount;
-        totalPins      += pinCount;
+        totalSymbols += symCount;   totalWires += wireCount;   totalBuses += busCount;
+        totalJunctions += junctionCount;  totalPins += pinCount;
     }
     j["sheets"] = sheetsArr;
 
-    j["schematic"]["total_symbols"]   = totalSymbols;
-    j["schematic"]["total_pins"]      = totalPins;
-    j["schematic"]["total_wires"]     = totalWires;
-    j["schematic"]["total_buses"]     = totalBuses;
+    j["schematic"]["total_symbols"] = totalSymbols;
+    j["schematic"]["total_pins"] = totalPins;
+    j["schematic"]["total_wires"] = totalWires;
+    j["schematic"]["total_buses"] = totalBuses;
     j["schematic"]["total_junctions"] = totalJunctions;
-    j["schematic"]["total_labels"]    = totalLabels;
-    j["schematic"]["total_global_labels"]     = totalGlabels;
-    j["schematic"]["total_hier_labels"]      = totalHlabels;
-    j["schematic"]["total_sheet_pins"]       = totalSheetPins;
+    j["schematic"]["total_labels"] = totalLabels;
+    j["schematic"]["total_global_labels"] = totalGlabels;
+    j["schematic"]["total_hier_labels"] = totalHlabels;
+    j["schematic"]["total_sheet_pins"] = totalSheetPins;
 
-    // ---- Symbol list with pin details ----
+    // Symbol list with pins (from cache for speed)
     nlohmann::json symArr = nlohmann::json::array();
-    // Collect net → pin connections map
-    struct PinConnection
+    for( const auto& [key, s] : m_symbolCache )
     {
-        wxString ref;
-        wxString pinNumber;
-        wxString pinName;
-        wxString pinType;
-    };
-    std::map<wxString, std::vector<PinConnection>> netPinMap;
+        nlohmann::json symObj;
+        symObj["ref"]       = s.ref.ToStdString();
+        symObj["value"]     = s.value.ToStdString();
+        symObj["footprint"] = s.footprint.ToStdString();
+        symObj["lib_id"]    = s.libId.ToStdString();
+        symObj["sheet"]     = s.sheet.ToStdString();
+        symObj["unit_count"] = s.unitCount;
 
-    for( const SCH_SHEET_PATH& sheetPath : sheetList )
-    {
-        SCH_SCREEN* screen = sheetPath.LastScreen();
-        if( !screen )
-            continue;
-
-        for( SCH_ITEM* item : screen->Items() )
+        nlohmann::json pinsArr = nlohmann::json::array();
+        for( const CachedPin& cp : s.pins )
         {
-            if( item->Type() != SCH_SYMBOL_T )
-                continue;
-
-            SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
-
-            nlohmann::json symObj;
-            symObj["ref"]       = sym->GetField( FIELD_T::REFERENCE )->GetText().ToStdString();
-            symObj["value"]     = sym->GetField( FIELD_T::VALUE )->GetText().ToStdString();
-            symObj["footprint"] = sym->GetField( FIELD_T::FOOTPRINT )->GetText().ToStdString();
-            symObj["lib_id"]    = sym->GetSymbolIDAsString().ToStdString();
-            symObj["unit_count"] = sym->GetUnitCount();
-            symObj["sheet"]     = sheetPath.GetPageNumber().ToStdString();
-
-            // ---- Pin details ----
-            nlohmann::json pinsArr = nlohmann::json::array();
-            std::vector<SCH_PIN*> symPins = sym->GetPins( &sheetPath );
-
-            for( SCH_PIN* pin : symPins )
-            {
-                nlohmann::json pinObj;
-                pinObj["number"] = pin->GetNumber().ToStdString();
-                pinObj["name"]   = pin->GetName().ToStdString();
-                pinObj["type"]   = pin->GetElectricalTypeName().ToStdString();
-
-                wxString netName = pin->GetDefaultNetName( sheetPath );
-                pinObj["net"]    = netName.ToStdString();
-
-                pinsArr.push_back( pinObj );
-
-                // Aggregate into net map (use value for power symbols)
-                wxString symRef = sym->GetField( FIELD_T::REFERENCE )->GetText();
-                if( symRef.StartsWith( wxT( "#PWR" ) ) )
-                    symRef = sym->GetField( FIELD_T::VALUE )->GetText();
-
-                netPinMap[netName].push_back( {
-                        symRef,
-                        pin->GetNumber(),
-                        pin->GetName(),
-                        pin->GetElectricalTypeName()
-                } );
-            }
-
-            symObj["pins"] = pinsArr;
-            symObj["pin_count"] = static_cast<int>( symPins.size() );
-
-            symArr.push_back( symObj );
+            nlohmann::json pinObj;
+            pinObj["number"] = cp.number.ToStdString();
+            pinObj["name"]   = cp.name.ToStdString();
+            pinObj["type"]   = cp.type.ToStdString();
+            pinObj["net"]    = cp.net.ToStdString();
+            pinsArr.push_back( pinObj );
         }
+        symObj["pins"] = pinsArr;
+        symObj["pin_count"] = static_cast<int>( s.pins.size() );
+        symArr.push_back( symObj );
     }
     j["symbols"] = symArr;
 
-    // ---- Net connectivity ----
+    // Net connectivity (from cache)
     nlohmann::json netArr = nlohmann::json::array();
-    for( const auto& [netName, connections] : netPinMap )
+    for( const auto& [name, net] : m_netCache )
     {
         nlohmann::json netObj;
-        netObj["name"]    = netName.ToStdString();
-        netObj["pin_count"] = static_cast<int>( connections.size() );
+        netObj["name"]      = name.ToStdString();
+        netObj["pin_count"] = static_cast<int>( net.pins.size() );
 
         nlohmann::json connArr = nlohmann::json::array();
-        for( const PinConnection& pc : connections )
+        for( const auto& [refKey, pins] : net.pinsByRef )
         {
-            nlohmann::json connObj;
-            connObj["ref"]       = pc.ref.ToStdString();
-            connObj["pin"]       = pc.pinNumber.ToStdString();
-            connObj["pin_name"]  = pc.pinName.ToStdString();
-            connObj["pin_type"]  = pc.pinType.ToStdString();
-            connArr.push_back( connObj );
+            wxString displayRef = refKey;
+            auto symIt = m_symbolCache.find( refKey );
+            if( symIt != m_symbolCache.end() )
+                displayRef = symIt->second.ref;
+
+            for( const CachedPin& cp : pins )
+            {
+                nlohmann::json connObj;
+                connObj["ref"]       = displayRef.ToStdString();
+                connObj["pin"]       = cp.number.ToStdString();
+                connObj["pin_name"]  = cp.name.ToStdString();
+                connObj["pin_type"]  = cp.type.ToStdString();
+                connArr.push_back( connObj );
+            }
         }
         netObj["connections"] = connArr;
         netArr.push_back( netObj );
     }
     j["nets"] = netArr;
 
-    // ---- Global labels list ----
+    // Global labels
     nlohmann::json glabelArr = nlohmann::json::array();
-    for( const SCH_SHEET_PATH& sheetPath : sheetList )
+    for( const SCH_SHEET_PATH& sp : sheetList )
     {
-        SCH_SCREEN* screen = sheetPath.LastScreen();
-        if( !screen )
-            continue;
-
+        SCH_SCREEN* screen = sp.LastScreen();
+        if( !screen ) continue;
         for( SCH_ITEM* item : screen->Items() )
         {
-            if( item->Type() != SCH_GLOBAL_LABEL_T )
-                continue;
-
-            SCH_GLOBALLABEL* glabel = static_cast<SCH_GLOBALLABEL*>( item );
-            glabelArr.push_back( glabel->GetText().ToStdString() );
+            if( item->Type() == SCH_GLOBAL_LABEL_T )
+                glabelArr.push_back(
+                        static_cast<SCH_GLOBALLABEL*>( item )->GetText().ToStdString() );
         }
     }
     j["global_labels"] = glabelArr;
 
-    // ---- ERC summary ----
-    int ercErrors     = 0;
-    int ercWarnings   = 0;
-    int ercExclusions = 0;
-
-    for( const SCH_SHEET_PATH& sheetPath : sheetList )
+    // ERC summary
+    int ercErrors = 0, ercWarnings = 0, ercExclusions = 0;
+    for( const SCH_SHEET_PATH& sp : sheetList )
     {
-        SCH_SCREEN* screen = sheetPath.LastScreen();
-        if( !screen )
-            continue;
-
+        SCH_SCREEN* screen = sp.LastScreen();
+        if( !screen ) continue;
         for( SCH_ITEM* item : screen->Items() )
         {
-            if( item->Type() != SCH_MARKER_T )
-                continue;
-
+            if( item->Type() != SCH_MARKER_T ) continue;
             SCH_MARKER* marker = static_cast<SCH_MARKER*>( item );
-
-            if( marker->IsTreatedAsExcluded() )
-                ercExclusions++;
-            else
-            {
-                SEVERITY sev = marker->GetSeverity();
-                if( sev == RPT_SEVERITY_ERROR )
-                    ercErrors++;
-                else if( sev == RPT_SEVERITY_WARNING )
-                    ercWarnings++;
-            }
+            if( marker->IsTreatedAsExcluded() ) ercExclusions++;
+            else if( marker->GetSeverity() == RPT_SEVERITY_ERROR ) ercErrors++;
+            else if( marker->GetSeverity() == RPT_SEVERITY_WARNING ) ercWarnings++;
         }
     }
-
     j["erc_summary"]["total"]      = ercErrors + ercWarnings + ercExclusions;
     j["erc_summary"]["errors"]     = ercErrors;
     j["erc_summary"]["warnings"]   = ercWarnings;
     j["erc_summary"]["exclusions"] = ercExclusions;
 
     return wxString::FromUTF8( j.dump( 2 ) );
-}
-
-
-void DIALOG_AI_SCHEMATIC_REVIEW::onAnalyzeClicked( wxCommandEvent& aEvent )
-{
-    wxUnusedVar( aEvent );
-
-    SCHEMATIC& sch = m_frame->Schematic();
-
-    SCH_SHEET_LIST sheetList = sch.Hierarchy();
-    int sheetCount = static_cast<int>( sheetList.size() );
-
-    int totalSymbols   = 0;
-    int totalWires     = 0;
-    int totalBuses     = 0;
-    int totalJunctions = 0;
-    int totalLabels    = 0;
-    int totalGlabels   = 0;
-    int totalHlabels   = 0;
-    int totalSheetPins = 0;
-    int totalPins      = 0;
-
-    // Per-sheet data
-    for( const SCH_SHEET_PATH& sheetPath : sheetList )
-    {
-        SCH_SCREEN* screen = sheetPath.LastScreen();
-        if( !screen )
-            continue;
-
-        for( SCH_ITEM* item : screen->Items() )
-        {
-            switch( item->Type() )
-            {
-            case SCH_SYMBOL_T:
-                totalSymbols++;
-                totalPins += static_cast<int>(
-                        static_cast<SCH_SYMBOL*>( item )->GetPins().size() );
-                break;
-            case SCH_LINE_T:
-            {
-                SCH_LINE* line = static_cast<SCH_LINE*>( item );
-                if( line->GetLayer() == LAYER_WIRE )
-                    totalWires++;
-                else if( line->GetLayer() == LAYER_BUS )
-                    totalBuses++;
-                break;
-            }
-            case SCH_JUNCTION_T:
-                totalJunctions++;
-                break;
-            case SCH_LABEL_T:
-                totalLabels++;
-                break;
-            case SCH_GLOBAL_LABEL_T:
-                totalGlabels++;
-                break;
-            case SCH_HIER_LABEL_T:
-                totalHlabels++;
-                break;
-            case SCH_SHEET_PIN_T:
-                totalSheetPins++;
-                break;
-            default:
-                break;
-            }
-        }
-    }
-
-    // Title block
-    const TITLE_BLOCK& tb = sch.RootScreen()->GetTitleBlock();
-
-    wxString msg;
-    msg.Printf( "%s\n"
-                "  %-28s %s\n"
-                "  %-28s %s\n"
-                "  %-28s %s\n",
-                _( "Schematic Analysis Results" ),
-                _( "Title:" ), tb.GetTitle().IsEmpty() ? _( "(none)" ) : tb.GetTitle(),
-                _( "Date:" ), tb.GetDate().IsEmpty() ? _( "(none)" ) : tb.GetDate(),
-                _( "Revision:" ), tb.GetRevision().IsEmpty() ? _( "(none)" ) : tb.GetRevision() );
-
-    msg += wxString::Format( wxT( "\n%s\n"
-                                  "  %-28s %d\n"
-                                  "  %-28s %d\n"
-                                  "  %-28s %d\n"
-                                  "  %-28s %d\n"
-                                  "  %-28s %d\n"
-                                  "  %-28s %d\n"
-                                  "  %-28s %d\n"
-                                  "  %-28s %d\n"
-                                  "  %-28s %d\n" ),
-                             _( "Overview:" ),
-                             _( "Sheets:" ), sheetCount,
-                             _( "Symbols:" ), totalSymbols,
-                             _( "Pins:" ), totalPins,
-                             _( "Wires:" ), totalWires,
-                             _( "Buses:" ), totalBuses,
-                             _( "Junctions:" ), totalJunctions,
-                             _( "Local labels:" ), totalLabels,
-                             _( "Global labels:" ), totalGlabels,
-                             _( "Hierarchical labels:" ), totalHlabels,
-                             _( "Sheet pins:" ), totalSheetPins );
-
-    // Per-sheet breakdown
-    msg += wxT( "\n" ) + _( "Sheet breakdown:" ) + wxT( "\n" );
-    for( const SCH_SHEET_PATH& sheetPath : sheetList )
-    {
-        SCH_SCREEN* screen = sheetPath.LastScreen();
-        if( !screen )
-            continue;
-
-        int ss = 0, sw = 0, sb = 0, sj = 0, sl = 0, sg = 0, sh = 0, sp = 0, sk = 0;
-        for( SCH_ITEM* item : screen->Items() )
-        {
-            switch( item->Type() )
-            {
-            case SCH_SYMBOL_T:
-                ss++;
-                sk += static_cast<int>( static_cast<SCH_SYMBOL*>( item )->GetPins().size() );
-                break;
-            case SCH_LINE_T:
-            {
-                SCH_LINE* line = static_cast<SCH_LINE*>( item );
-                if( line->GetLayer() == LAYER_WIRE ) sw++;
-                else if( line->GetLayer() == LAYER_BUS ) sb++;
-                break;
-            }
-            case SCH_JUNCTION_T:    sj++; break;
-            case SCH_LABEL_T:       sl++; break;
-            case SCH_GLOBAL_LABEL_T: sg++; break;
-            case SCH_HIER_LABEL_T:  sh++; break;
-            case SCH_SHEET_PIN_T:   sp++; break;
-            default: break;
-            }
-        }
-
-        msg += wxString::Format(
-                wxT( "  %-20s page %-4s | sym: %3d  wire: %3d  bus: %2d  "
-                     "jct: %3d  lbl: %2d  glbl: %2d  hlbl: %2d  shpin: %2d  pins: %3d\n" ),
-                sheetPath.GetPageNumber(),
-                sheetPath.GetPageNumber(),
-                ss, sw, sb, sj, sl, sg, sh, sp, sk );
-    }
-
-    // Show global labels
-    msg += wxT( "\n" ) + _( "Global labels:" ) + wxT( "\n" );
-    int glabelShown = 0;
-    for( const SCH_SHEET_PATH& sheetPath : sheetList )
-    {
-        SCH_SCREEN* screen = sheetPath.LastScreen();
-        if( !screen )
-            continue;
-
-        for( SCH_ITEM* item : screen->Items() )
-        {
-            if( item->Type() != SCH_GLOBAL_LABEL_T )
-                continue;
-
-            if( glabelShown >= 30 )
-                break;
-
-            SCH_GLOBALLABEL* gl = static_cast<SCH_GLOBALLABEL*>( item );
-            msg += wxString::Format( wxT( "  %-30s [%s]\n" ),
-                                     gl->GetText(),
-                                     sheetPath.GetPageNumber() );
-            glabelShown++;
-        }
-    }
-    if( glabelShown >= 30 && totalGlabels > 30 )
-        msg += wxString::Format( wxT( "  ... (%d more)\n" ), totalGlabels - 30 );
-
-    // ERC summary
-    int ercErrors     = 0;
-    int ercWarnings   = 0;
-    int ercExclusions = 0;
-    for( const SCH_SHEET_PATH& sheetPath : sheetList )
-    {
-        SCH_SCREEN* screen = sheetPath.LastScreen();
-        if( !screen )
-            continue;
-
-        for( SCH_ITEM* item : screen->Items() )
-        {
-            if( item->Type() != SCH_MARKER_T )
-                continue;
-
-            SCH_MARKER* marker = static_cast<SCH_MARKER*>( item );
-            if( marker->IsTreatedAsExcluded() )
-                ercExclusions++;
-            else
-            {
-                SEVERITY sev = marker->GetSeverity();
-                if( sev == RPT_SEVERITY_ERROR )
-                    ercErrors++;
-                else if( sev == RPT_SEVERITY_WARNING )
-                    ercWarnings++;
-            }
-        }
-    }
-
-    msg += wxString::Format( wxT( "\n%s\n"
-                                  "  %-20s %d\n"
-                                  "  %-20s %d\n"
-                                  "  %-20s %d\n"
-                                  "  %-20s %d\n" ),
-                             _( "ERC Summary:" ),
-                             _( "Total violations:" ), ercErrors + ercWarnings + ercExclusions,
-                             _( "Errors:" ), ercErrors,
-                             _( "Warnings:" ), ercWarnings,
-                             _( "Exclusions:" ), ercExclusions );
-
-    // ---- Pin connectivity summary ----
-    // Collect net info from all symbols
-    struct ConnInfo { wxString ref; wxString pinNum; wxString pinName; wxString pinType; };
-    std::map<wxString, std::vector<ConnInfo>> netConns;
-
-    for( const SCH_SHEET_PATH& sheetPath : sheetList )
-    {
-        SCH_SCREEN* screen = sheetPath.LastScreen();
-        if( !screen )
-            continue;
-
-        for( SCH_ITEM* item : screen->Items() )
-        {
-            if( item->Type() != SCH_SYMBOL_T )
-                continue;
-
-            SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
-            wxString symRef = sym->GetField( FIELD_T::REFERENCE )->GetText();
-            // For power symbols with no real reference, use the value field instead
-            if( symRef.StartsWith( wxT( "#PWR" ) ) )
-                symRef = sym->GetField( FIELD_T::VALUE )->GetText();
-
-            for( SCH_PIN* pin : sym->GetPins( &sheetPath ) )
-            {
-                wxString netName = pin->GetDefaultNetName( sheetPath );
-                netConns[netName].push_back( {
-                        symRef,
-                        pin->GetNumber(),
-                        pin->GetName(),
-                        pin->GetElectricalTypeName()
-                } );
-            }
-        }
-    }
-
-    msg += wxString::Format( wxT( "\n%s\n"
-                                  "  %-20s %d\n" ),
-                             _( "Pin Connectivity:" ),
-                             _( "Signal nets:" ),
-                             static_cast<int>( netConns.size() ) );
-
-    // Show top nets by pin count (up to 15)
-    std::vector<std::pair<wxString, std::vector<ConnInfo>>> sortedNets(
-            netConns.begin(), netConns.end() );
-    std::sort( sortedNets.begin(), sortedNets.end(),
-               []( const auto& a, const auto& b )
-               { return a.second.size() > b.second.size(); } );
-
-    int netShown = 0;
-    for( const auto& [netName, conns] : sortedNets )
-    {
-        if( netShown >= 15 )
-            break;
-
-        msg += wxString::Format( wxT( "  %-20s %d pins: " ),
-                                 netName, static_cast<int>( conns.size() ) );
-
-        // Show first few connections
-        for( size_t ci = 0; ci < conns.size() && ci < 6; ci++ )
-        {
-            msg += wxString::Format( wxT( "%s.%s" ),
-                                     conns[ci].ref, conns[ci].pinNum );
-            if( ci + 1 < conns.size() && ci < 5 )
-                msg += wxT( ", " );
-        }
-        if( conns.size() > 6 )
-            msg += wxString::Format( wxT( " ..." ) );
-
-        msg += wxT( "\n" );
-        netShown++;
-    }
-    if( netShown < static_cast<int>( netConns.size() ) )
-        msg += wxString::Format( wxT( "  ... (%d more nets)\n" ),
-                                 static_cast<int>( netConns.size() ) - netShown );
-
-    wxString jsonStr = buildSchematicContextJson();
-    msg += wxT( "\n\nJSON Context:\n" ) + jsonStr;
-
-    m_resultText->SetValue( msg );
 }
