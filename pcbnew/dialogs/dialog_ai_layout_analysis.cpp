@@ -19,8 +19,12 @@
 #include <board.h>
 #include <board_design_settings.h>
 #include <core/typeinfo.h>
+#include <footprint.h>
+#include <marker_base.h>
 #include <pcb_edit_frame.h>
+#include <pcb_marker.h>
 #include <pcb_track.h>
+#include <zone.h>
 
 #include <nlohmann/json.hpp>
 
@@ -127,6 +131,122 @@ wxString DIALOG_AI_LAYOUT_ANALYSIS::buildBoardContextJson( BOARD* aBoard ) const
     j["board"]["design_rules"]["min_via_diameter_mm"] = pcbIUScale.IUTomm( dsnSettings.m_ViasMinSize );
     j["board"]["design_rules"]["min_via_drill_mm"]    = pcbIUScale.IUTomm( dsnSettings.m_MinThroughDrill );
 
+    // ---- A4: Footprint list ----
+    nlohmann::json footprintArr = nlohmann::json::array();
+    for( FOOTPRINT* fp : aBoard->Footprints() )
+    {
+        nlohmann::json fpObj;
+        fpObj["ref"]  = fp->GetReference().ToStdString();
+        fpObj["value"] = fp->GetValue().ToStdString();
+        fpObj["layer"] = aBoard->GetLayerName( fp->GetLayer() ).ToStdString();
+        fpObj["pads"]  = static_cast<int>( fp->Pads().size() );
+        fpObj["lib"]   = fp->GetFPIDAsString().ToStdString();
+
+        int attrs = fp->GetAttributes();
+        if( attrs & FP_SMD )
+            fpObj["attr"] = "SMD";
+        else if( attrs & FP_THROUGH_HOLE )
+            fpObj["attr"] = "THT";
+        else
+            fpObj["attr"] = "Other";
+
+        if( attrs & FP_DNP )
+            fpObj["dnp"] = true;
+        if( attrs & FP_EXCLUDE_FROM_BOM )
+            fpObj["exclude_from_bom"] = true;
+        if( attrs & FP_EXCLUDE_FROM_POS_FILES )
+            fpObj["exclude_from_pos"] = true;
+
+        footprintArr.push_back( fpObj );
+    }
+    j["footprints"] = footprintArr;
+
+    // ---- A5: Net details ----
+    nlohmann::json netArr = nlohmann::json::array();
+    for( NETINFO_ITEM* netItem : aBoard->GetNetInfo() )
+    {
+        nlohmann::json netObj;
+        netObj["name"]      = netItem->GetNetname().ToStdString();
+        netObj["code"]      = netItem->GetNetCode();
+
+        if( netItem->GetNetClass() )
+            netObj["netclass"] = netItem->GetNetClass()->GetName().ToStdString();
+        else
+            netObj["netclass"] = "Default";
+
+        netObj["node_count"] = static_cast<int>( aBoard->GetNodesCount( netItem->GetNetCode() ) );
+
+        netArr.push_back( netObj );
+    }
+    j["nets"] = netArr;
+
+    // ---- A6: Via type summary ----
+    int viaThrough    = 0;
+    int viaBlind      = 0;
+    int viaBuried     = 0;
+    int viaMicrovia   = 0;
+
+    for( PCB_TRACK* t : aBoard->Tracks() )
+    {
+        if( t->Type() != PCB_VIA_T )
+            continue;
+
+        PCB_VIA* via = static_cast<PCB_VIA*>( t );
+
+        switch( via->GetViaType() )
+        {
+        case VIATYPE::THROUGH:   viaThrough++;  break;
+        case VIATYPE::BLIND:     viaBlind++;    break;
+        case VIATYPE::BURIED:    viaBuried++;   break;
+        case VIATYPE::MICROVIA:  viaMicrovia++; break;
+        default:                                  break;
+        }
+    }
+
+    j["via_summary"]["total"]       = viaThrough + viaBlind + viaBuried + viaMicrovia;
+    j["via_summary"]["through"]     = viaThrough + viaBlind + viaBuried;
+    j["via_summary"]["microvia"]    = viaMicrovia;
+
+    // ---- A7: Zone summary ----
+    nlohmann::json zoneArr = nlohmann::json::array();
+    int zoneCount = 0;
+    for( ZONE* zone : aBoard->Zones() )
+    {
+        nlohmann::json zoneObj;
+        zoneObj["name"]         = zone->GetZoneName().ToStdString();
+        zoneObj["layer"]        = aBoard->GetLayerName( zone->GetLayer() ).ToStdString();
+        zoneObj["net"]          = zone->GetNetname().ToStdString();
+        zoneObj["is_copper"]    = zone->IsOnCopperLayer();
+        zoneObj["is_rule_area"] = zone->GetIsRuleArea();
+
+        zoneArr.push_back( zoneObj );
+        zoneCount++;
+    }
+    j["zone_summary"]["total"] = zoneCount;
+    j["zone_summary"]["zones"] = zoneArr;
+
+    // ---- A8: DRC summary ----
+    int drcErrors     = 0;
+    int drcWarnings   = 0;
+    int drcExclusions = 0;
+
+    for( PCB_MARKER* marker : aBoard->Markers() )
+    {
+        SEVERITY severity = marker->GetSeverity();
+
+        if( marker->IsTreatedAsExcluded() )
+            drcExclusions++;
+        else if( severity == RPT_SEVERITY_ERROR )
+            drcErrors++;
+        else if( severity == RPT_SEVERITY_WARNING )
+            drcWarnings++;
+    }
+
+    j["drc_summary"]["total"]      = drcErrors + drcWarnings + drcExclusions;
+    j["drc_summary"]["errors"]     = drcErrors;
+    j["drc_summary"]["warnings"]   = drcWarnings;
+    j["drc_summary"]["exclusions"] = drcExclusions;
+
     return wxString::FromUTF8( j.dump( 2 ) );
 }
 
@@ -211,6 +331,130 @@ void DIALOG_AI_LAYOUT_ANALYSIS::onAnalyzeClicked( wxCommandEvent& aEvent )
                              pcbIUScale.IUTomm( dsnSettings.m_ViasMinSize ),
                              _( "Min via drill:" ),
                              pcbIUScale.IUTomm( dsnSettings.m_MinThroughDrill ) );
+
+    // ---- A4: Footprint overview ----
+    int fpSMD = 0;
+    int fpTHT = 0;
+    for( FOOTPRINT* fp : board->Footprints() )
+    {
+        if( fp->GetAttributes() & FP_SMD )
+            fpSMD++;
+        else if( fp->GetAttributes() & FP_THROUGH_HOLE )
+            fpTHT++;
+    }
+    msg += wxString::Format( wxT( "\n%s\n"
+                                  "  %-20s %d (%d SMD, %d THT)\n" ),
+                             _( "Footprint overview:" ),
+                             _( "Total:" ), footprintCount, fpSMD, fpTHT );
+
+    // Show first 15 footprints
+    int fpCount = 0;
+    for( FOOTPRINT* fp : board->Footprints() )
+    {
+        if( fpCount >= 15 )
+        {
+            msg += wxString::Format( wxT( "  ... (%d more)\n" ),
+                                     footprintCount - 15 );
+            break;
+        }
+        msg += wxString::Format( wxT( "  %-12s %-20s %s (%d pads)\n" ),
+                                 fp->GetReference(), fp->GetValue(),
+                                 board->GetLayerName( fp->GetLayer() ),
+                                 static_cast<int>( fp->Pads().size() ) );
+        fpCount++;
+    }
+
+    // ---- A5-A6: Net & via info ----
+    // Count vias by type
+    int viaThr = 0;
+    int viaBb  = 0;
+    int viaUv  = 0;
+    for( PCB_TRACK* t : board->Tracks() )
+    {
+        if( t->Type() != PCB_VIA_T )
+            continue;
+        PCB_VIA* via = static_cast<PCB_VIA*>( t );
+        switch( via->GetViaType() )
+        {
+        case VIATYPE::THROUGH:   viaThr++;  break;
+        case VIATYPE::BLIND:     viaBb++;   break;
+        case VIATYPE::BURIED:    viaBb++;   break;
+        case VIATYPE::MICROVIA:  viaUv++;   break;
+        }
+    }
+    msg += wxString::Format( wxT( "\n%s\n"
+                                  "  %-28s %u (%d nodes)\n"
+                                  "  %-28s %d (through/blind: %d, microvia: %d)\n" ),
+                             _( "Connectivity:" ),
+                             _( "Nets:" ), netCount, board->GetNodesCount(),
+                             _( "Vias:" ), viaCount, viaThr + viaBb, viaUv );
+
+    // Show first 10 nets
+    int netShown = 0;
+    for( NETINFO_ITEM* netItem : board->GetNetInfo() )
+    {
+        if( netShown >= 10 )
+            break;
+        wxString ncName = netItem->GetNetClass() ? netItem->GetNetClass()->GetName() : _( "Default" );
+        msg += wxString::Format( wxT( "  %-20s  %-12s  %d pads\n" ),
+                                 netItem->GetNetname(),
+                                 ncName,
+                                 static_cast<int>( board->GetNodesCount( netItem->GetNetCode() ) ) );
+        netShown++;
+    }
+    if( static_cast<unsigned>( netShown ) < netCount )
+        msg += wxString::Format( wxT( "  ... (%d more nets)\n" ), netCount - netShown );
+
+    // ---- A7: Zone summary ----
+    int zoneCount = static_cast<int>( board->Zones().size() );
+    int copperZones = 0;
+    for( ZONE* zone : board->Zones() )
+    {
+        if( zone->IsOnCopperLayer() )
+            copperZones++;
+    }
+    msg += wxString::Format( wxT( "\n%s\n"
+                                  "  %-20s %d (%d copper, %d other)\n" ),
+                             _( "Zones:" ),
+                             _( "Total:" ), zoneCount, copperZones, zoneCount - copperZones );
+
+    // Show zone list
+    for( ZONE* zone : board->Zones() )
+    {
+        msg += wxString::Format( wxT( "  %-20s %-12s net: %s%s\n" ),
+                                 zone->GetZoneName(),
+                                 board->GetLayerName( zone->GetLayer() ),
+                                 zone->GetNetname().IsEmpty() ? _( "(none)" ) : zone->GetNetname(),
+                                 zone->GetIsRuleArea() ? _( " [rule area]" ) : wxT( "" ) );
+    }
+
+    // ---- A8: DRC summary ----
+    int drcErrors     = 0;
+    int drcWarnings   = 0;
+    int drcExclusions = 0;
+    for( PCB_MARKER* marker : board->Markers() )
+    {
+        if( marker->IsTreatedAsExcluded() )
+            drcExclusions++;
+        else
+        {
+            SEVERITY sev = marker->GetSeverity();
+            if( sev == RPT_SEVERITY_ERROR )
+                drcErrors++;
+            else if( sev == RPT_SEVERITY_WARNING )
+                drcWarnings++;
+        }
+    }
+    msg += wxString::Format( wxT( "\n%s\n"
+                                  "  %-20s %d\n"
+                                  "  %-20s %d\n"
+                                  "  %-20s %d\n"
+                                  "  %-20s %d\n" ),
+                             _( "DRC Summary:" ),
+                             _( "Total violations:" ), drcErrors + drcWarnings + drcExclusions,
+                             _( "Errors:" ), drcErrors,
+                             _( "Warnings:" ), drcWarnings,
+                             _( "Exclusions:" ), drcExclusions );
 
     wxString jsonStr = buildBoardContextJson( board );
     msg += wxT( "\n\nJSON Context:\n" ) + jsonStr;
