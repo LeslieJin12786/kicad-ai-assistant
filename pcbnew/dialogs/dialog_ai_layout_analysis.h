@@ -48,6 +48,8 @@ public:
 private:
     void onAnalyzeClicked( wxCommandEvent& aEvent );
 
+    wxString buildBoardContextJson( BOARD* aBoard ) const;
+
     wxTextCtrl*     m_resultText;
     wxButton*       m_analyzeBtn;
     PCB_EDIT_FRAME* m_frame;

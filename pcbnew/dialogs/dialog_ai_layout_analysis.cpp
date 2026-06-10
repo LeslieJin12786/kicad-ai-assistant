@@ -17,9 +17,12 @@
 #include "dialog_ai_layout_analysis.h"
 
 #include <board.h>
+#include <board_design_settings.h>
 #include <core/typeinfo.h>
 #include <pcb_edit_frame.h>
 #include <pcb_track.h>
+
+#include <nlohmann/json.hpp>
 
 #include <wx/button.h>
 #include <wx/font.h>
@@ -73,6 +76,61 @@ DIALOG_AI_LAYOUT_ANALYSIS::~DIALOG_AI_LAYOUT_ANALYSIS()
 }
 
 
+wxString DIALOG_AI_LAYOUT_ANALYSIS::buildBoardContextJson( BOARD* aBoard ) const
+{
+    int footprintCount = static_cast<int>( aBoard->Footprints().size() );
+
+    int trackCount = 0;
+    int viaCount   = 0;
+
+    for( PCB_TRACK* t : aBoard->Tracks() )
+        ( t->Type() == PCB_VIA_T ) ? viaCount++ : trackCount++;
+
+    unsigned netCount = aBoard->GetNetCount();
+
+    nlohmann::json j;
+    j["type"] = "pcb_context";
+    j["board"]["footprint_count"] = footprintCount;
+    j["board"]["track_count"]     = trackCount;
+    j["board"]["via_count"]       = viaCount;
+    j["board"]["net_count"]       = netCount;
+
+    wxFileName fn = aBoard->GetFileName();
+    j["board"]["filename"] = fn.GetFullName().ToStdString();
+
+    // ---- A1: Layer stackup ----
+    int copperLayerCount = aBoard->GetCopperLayerCount();
+    j["board"]["layer_count"] = copperLayerCount;
+
+    nlohmann::json layersArr = nlohmann::json::array();
+    for( int i = 0; i < copperLayerCount; i++ )
+    {
+        PCB_LAYER_ID layerId = static_cast<PCB_LAYER_ID>( i );
+
+        nlohmann::json layerObj;
+        layerObj["name"] = aBoard->GetLayerName( layerId ).ToStdString();
+        layerObj["type"] = LAYER::ShowType( aBoard->GetLayerType( layerId ) );
+
+        layersArr.push_back( layerObj );
+    }
+    j["board"]["layers"] = layersArr;
+
+    // ---- A2: Board dimensions ----
+    BOX2I bbox = aBoard->ComputeBoundingBox( false, false );
+    j["board"]["board_width_mm"]  = pcbIUScale.IUTomm( bbox.GetWidth() );
+    j["board"]["board_height_mm"] = pcbIUScale.IUTomm( bbox.GetHeight() );
+
+    // ---- A3: Design rules summary ----
+    BOARD_DESIGN_SETTINGS& dsnSettings = aBoard->GetDesignSettings();
+    j["board"]["design_rules"]["min_track_width_mm"]  = pcbIUScale.IUTomm( dsnSettings.m_TrackMinWidth );
+    j["board"]["design_rules"]["min_clearance_mm"]    = pcbIUScale.IUTomm( dsnSettings.m_MinClearance );
+    j["board"]["design_rules"]["min_via_diameter_mm"] = pcbIUScale.IUTomm( dsnSettings.m_ViasMinSize );
+    j["board"]["design_rules"]["min_via_drill_mm"]    = pcbIUScale.IUTomm( dsnSettings.m_MinThroughDrill );
+
+    return wxString::FromUTF8( j.dump( 2 ) );
+}
+
+
 void DIALOG_AI_LAYOUT_ANALYSIS::onAnalyzeClicked( wxCommandEvent& aEvent )
 {
     wxUnusedVar( aEvent );
@@ -111,12 +169,51 @@ void DIALOG_AI_LAYOUT_ANALYSIS::onAnalyzeClicked( wxCommandEvent& aEvent )
                 "  %-20s %d\n"
                 "  %-20s %d\n"
                 "  %-20s %d\n"
-                "  %-20s %u\n",
+                "  %-20s %u\n"
+                "  %-20s %d\n",
                 _( "Board Analysis Results" ),
                 _( "Footprint count:" ), footprintCount,
                 _( "Track count:" ), trackCount,
                 _( "Via count:" ), viaCount,
-                _( "Net count:" ), netCount );
+                _( "Net count:" ), netCount,
+                _( "Copper layers:" ), board->GetCopperLayerCount() );
+
+    // Layer details
+    msg += wxT( "\n" ) + _( "Layer stackup:" ) + wxT( "\n" );
+    for( int i = 0; i < board->GetCopperLayerCount(); i++ )
+    {
+        PCB_LAYER_ID layerId = static_cast<PCB_LAYER_ID>( i );
+        msg += wxString::Format( wxT( "  %-20s (%s)\n" ),
+                                 board->GetLayerName( layerId ),
+                                 LAYER::ShowType( board->GetLayerType( layerId ) ) );
+    }
+
+    // Board dimensions
+    BOX2I bbox = board->ComputeBoundingBox( false, false );
+    msg += wxString::Format( wxT( "\n%s %.2f x %.2f mm\n" ),
+                             _( "Board size:" ),
+                             pcbIUScale.IUTomm( bbox.GetWidth() ),
+                             pcbIUScale.IUTomm( bbox.GetHeight() ) );
+
+    // Design rules
+    BOARD_DESIGN_SETTINGS& dsnSettings = board->GetDesignSettings();
+    msg += wxString::Format( wxT( "\n%s\n"
+                                  "  %-28s %.3f mm\n"
+                                  "  %-28s %.3f mm\n"
+                                  "  %-28s %.3f mm\n"
+                                  "  %-28s %.3f mm\n" ),
+                             _( "Design rules:" ),
+                             _( "Min track width:" ),
+                             pcbIUScale.IUTomm( dsnSettings.m_TrackMinWidth ),
+                             _( "Min clearance:" ),
+                             pcbIUScale.IUTomm( dsnSettings.m_MinClearance ),
+                             _( "Min via diameter:" ),
+                             pcbIUScale.IUTomm( dsnSettings.m_ViasMinSize ),
+                             _( "Min via drill:" ),
+                             pcbIUScale.IUTomm( dsnSettings.m_MinThroughDrill ) );
+
+    wxString jsonStr = buildBoardContextJson( board );
+    msg += wxT( "\n\nJSON Context:\n" ) + jsonStr;
 
     m_resultText->SetValue( msg );
 }
