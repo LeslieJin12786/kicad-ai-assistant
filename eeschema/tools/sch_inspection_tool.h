@@ -65,6 +65,8 @@ public:
 
     int ShowBusSyntaxHelp( const TOOL_EVENT& aEvent );
 
+    int AiSchematicReview( const TOOL_EVENT& aEvent );
+
     int CheckSymbol( const TOOL_EVENT& aEvent );
     int DiffSymbol( const TOOL_EVENT& aEvent );
     void DiffSymbol( SCH_SYMBOL* aSymbol );
