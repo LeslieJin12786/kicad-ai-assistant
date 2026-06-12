@@ -731,6 +731,8 @@ set( COMMON_IMPORT_GFX_SRCS
     import_gfx/graphics_importer_buffer.cpp
     import_gfx/dxf_import_plugin.cpp
     import_gfx/svg_import_plugin.cpp
+    ai/ai_api_client.cpp
+    ai/ai_settings.cpp
     )
 
 

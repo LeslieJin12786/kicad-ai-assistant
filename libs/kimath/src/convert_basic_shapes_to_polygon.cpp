@@ -247,6 +247,10 @@ void CornerListToPolygon( SHAPE_POLY_SET& outline, std::vector<ROUNDED_CORNER>& 
                           int aInflate, int aError, ERROR_LOC aErrorLoc )
 {
     assert( aInflate >= 0 );
+
+    if( aCorners.empty() )
+        return;
+
     outline.NewOutline();
     VECTOR2I incoming = aCorners[0].m_position - aCorners.back().m_position;
 
@@ -371,6 +375,9 @@ void CornerListToPolygon( SHAPE_POLY_SET& outline, std::vector<ROUNDED_CORNER>& 
 
 void CornerListRemoveDuplicates( std::vector<ROUNDED_CORNER>& aCorners )
 {
+    if( aCorners.empty() )
+        return;
+
     VECTOR2I prev = aCorners[0].m_position;
 
     for( int pos = aCorners.size() - 1; pos >= 0; pos-- )

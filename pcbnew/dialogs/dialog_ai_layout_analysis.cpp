@@ -7,18 +7,12 @@
  * modify it under the terms of the GNU General Public License
  * as published by the Free Software Foundation; either version 2
  * of the License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
  */
 
 #include "dialog_ai_layout_analysis.h"
 
 #include <board.h>
 #include <board_design_settings.h>
-#include <core/typeinfo.h>
 #include <footprint.h>
 #include <marker_base.h>
 #include <pcb_edit_frame.h>
@@ -36,428 +30,407 @@
 
 DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS( PCB_EDIT_FRAME* aParent ) :
         DIALOG_SHIM( aParent, wxID_ANY, _( "AI Layout Analysis" ),
-                     wxDefaultPosition, wxSize( 500, 400 ),
+                     wxDefaultPosition, wxSize( 600, 500 ),
                      wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER ),
-        m_frame( aParent )
+        m_frame( aParent ),
+        m_board( nullptr ),
+        m_contextLoaded( false )
 {
+    m_settings = ai_settings_load();
+    m_llm.setSettings( m_settings );
+
     wxBoxSizer* mainSizer = new wxBoxSizer( wxVERTICAL );
 
-    m_resultText = new wxTextCtrl( this, wxID_ANY, wxEmptyString,
-                                   wxDefaultPosition, wxDefaultSize,
-                                   wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 );
+    m_chatDisplay = new wxTextCtrl( this, wxID_ANY, wxEmptyString,
+                                    wxDefaultPosition, wxDefaultSize,
+                                    wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 );
+    m_chatDisplay->SetFont( wxFont( 10, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL,
+                                    wxFONTWEIGHT_NORMAL ) );
+    m_chatDisplay->SetValue( _( "Click \"Load Board Context\" to begin.\n"
+                                "Commands: find <ref>, net <name>, help, summary.\n"
+                                "Or type any question to ask the AI.\n" ) );
+    m_chatDisplay->SetMinSize( wxSize( -1, 250 ) );
+    mainSizer->Add( m_chatDisplay, 1, wxEXPAND | wxALL, 10 );
 
-    wxFont monoFont( 10, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL );
-    m_resultText->SetFont( monoFont );
-    m_resultText->SetValue( _( "Click \"Analyze Current Board\" to start.\n"
-                               "It will return basic layout statistics." ) );
+    // Input
+    wxBoxSizer* inputSizer = new wxBoxSizer( wxHORIZONTAL );
+    m_inputBox = new wxTextCtrl( this, wxID_ANY, wxEmptyString,
+                                 wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER );
+    m_inputBox->SetHint( _( "Type a command or question..." ) );
+    inputSizer->Add( m_inputBox, 1, wxEXPAND | wxRIGHT, 5 );
+    m_sendBtn = new wxButton( this, wxID_ANY, _( "Send" ) );
+    inputSizer->Add( m_sendBtn, 0, wxEXPAND );
+    mainSizer->Add( inputSizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10 );
 
-    mainSizer->Add( m_resultText, 1, wxEXPAND | wxALL, 10 );
+    // Buttons
+    wxBoxSizer* btnSizer = new wxBoxSizer( wxHORIZONTAL );
+    m_loadBtn = new wxButton( this, wxID_ANY, _( "Load Board Context" ) );
+    m_loadBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_LAYOUT_ANALYSIS::onLoadClicked, this );
+    btnSizer->Add( m_loadBtn, 0, wxRIGHT, 10 );
 
-    wxBoxSizer* buttonSizer = new wxBoxSizer( wxHORIZONTAL );
+    wxButton* jsonBtn = new wxButton( this, wxID_ANY, _( "Show JSON" ) );
+    jsonBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
+    {
+        if( !m_contextLoaded )
+            appendChat( _( "AI" ), _( "Load board context first." ) );
+        else
+            appendChat( _( "JSON" ), buildContextJson() );
+    } );
+    btnSizer->Add( jsonBtn, 0, wxRIGHT, 10 );
 
-    m_analyzeBtn = new wxButton( this, wxID_ANY, _( "Analyze Current Board" ) );
-    m_analyzeBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_LAYOUT_ANALYSIS::onAnalyzeClicked, this );
-    buttonSizer->Add( m_analyzeBtn, 0, wxRIGHT, 10 );
+    wxButton* settingsBtn = new wxButton( this, wxID_ANY, _( "Settings" ) );
+    settingsBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_LAYOUT_ANALYSIS::onSettingsClicked, this );
+    btnSizer->Add( settingsBtn, 0, wxRIGHT, 10 );
+
+    wxButton* clearBtn = new wxButton( this, wxID_ANY, _( "Clear History" ) );
+    clearBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_LAYOUT_ANALYSIS::onClearHistoryClicked, this );
+    btnSizer->Add( clearBtn, 0, wxRIGHT, 10 );
 
     wxButton* closeBtn = new wxButton( this, wxID_CLOSE, _( "Close" ) );
-    closeBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
-    {
-        EndModal( wxID_CLOSE );
-    } );
-    buttonSizer->Add( closeBtn, 0 );
+    closeBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { EndModal( wxID_CLOSE ); } );
+    btnSizer->Add( closeBtn, 0 );
+    mainSizer->Add( btnSizer, 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 10 );
 
-    mainSizer->Add( buttonSizer, 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 10 );
+    m_sendBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_LAYOUT_ANALYSIS::onSendClicked, this );
+    m_inputBox->Bind( wxEVT_TEXT_ENTER, &DIALOG_AI_LAYOUT_ANALYSIS::onInputEnter, this );
 
     SetSizer( mainSizer );
     Layout();
-
+    m_inputBox->SetFocus();
     finishDialogSettings();
 }
 
 
-DIALOG_AI_LAYOUT_ANALYSIS::~DIALOG_AI_LAYOUT_ANALYSIS()
+DIALOG_AI_LAYOUT_ANALYSIS::~DIALOG_AI_LAYOUT_ANALYSIS() {}
+
+
+void DIALOG_AI_LAYOUT_ANALYSIS::appendChat( const wxString& aRole, const wxString& aMsg )
 {
+    m_chatDisplay->AppendText( wxString::Format( wxT( "%s> %s\n\n" ), aRole, aMsg ) );
 }
 
 
-wxString DIALOG_AI_LAYOUT_ANALYSIS::buildBoardContextJson( BOARD* aBoard ) const
+void DIALOG_AI_LAYOUT_ANALYSIS::onSettingsClicked( wxCommandEvent& aEvent )
 {
-    int footprintCount = static_cast<int>( aBoard->Footprints().size() );
-
-    int trackCount = 0;
-    int viaCount   = 0;
-
-    for( PCB_TRACK* t : aBoard->Tracks() )
-        ( t->Type() == PCB_VIA_T ) ? viaCount++ : trackCount++;
-
-    unsigned netCount = aBoard->GetNetCount();
-
-    nlohmann::json j;
-    j["type"] = "pcb_context";
-    j["board"]["footprint_count"] = footprintCount;
-    j["board"]["track_count"]     = trackCount;
-    j["board"]["via_count"]       = viaCount;
-    j["board"]["net_count"]       = netCount;
-
-    wxFileName fn = aBoard->GetFileName();
-    j["board"]["filename"] = fn.GetFullName().ToStdString();
-
-    // ---- A1: Layer stackup ----
-    int copperLayerCount = aBoard->GetCopperLayerCount();
-    j["board"]["layer_count"] = copperLayerCount;
-
-    nlohmann::json layersArr = nlohmann::json::array();
-    for( int i = 0; i < copperLayerCount; i++ )
+    wxUnusedVar( aEvent );
+    if( ai_settings_show_dialog( this, m_settings ) )
     {
-        PCB_LAYER_ID layerId = static_cast<PCB_LAYER_ID>( i );
-
-        nlohmann::json layerObj;
-        layerObj["name"] = aBoard->GetLayerName( layerId ).ToStdString();
-        layerObj["type"] = LAYER::ShowType( aBoard->GetLayerType( layerId ) );
-
-        layersArr.push_back( layerObj );
+        m_llm.setSettings( m_settings );
+        m_llm.clearHistory();
+        appendChat( _( "AI" ), _( "Settings updated. History cleared." ) );
     }
-    j["board"]["layers"] = layersArr;
-
-    // ---- A2: Board dimensions ----
-    BOX2I bbox = aBoard->ComputeBoundingBox( false, false );
-    j["board"]["board_width_mm"]  = pcbIUScale.IUTomm( bbox.GetWidth() );
-    j["board"]["board_height_mm"] = pcbIUScale.IUTomm( bbox.GetHeight() );
-
-    // ---- A3: Design rules summary ----
-    BOARD_DESIGN_SETTINGS& dsnSettings = aBoard->GetDesignSettings();
-    j["board"]["design_rules"]["min_track_width_mm"]  = pcbIUScale.IUTomm( dsnSettings.m_TrackMinWidth );
-    j["board"]["design_rules"]["min_clearance_mm"]    = pcbIUScale.IUTomm( dsnSettings.m_MinClearance );
-    j["board"]["design_rules"]["min_via_diameter_mm"] = pcbIUScale.IUTomm( dsnSettings.m_ViasMinSize );
-    j["board"]["design_rules"]["min_via_drill_mm"]    = pcbIUScale.IUTomm( dsnSettings.m_MinThroughDrill );
-
-    // ---- A4: Footprint list ----
-    nlohmann::json footprintArr = nlohmann::json::array();
-    for( FOOTPRINT* fp : aBoard->Footprints() )
-    {
-        nlohmann::json fpObj;
-        fpObj["ref"]  = fp->GetReference().ToStdString();
-        fpObj["value"] = fp->GetValue().ToStdString();
-        fpObj["layer"] = aBoard->GetLayerName( fp->GetLayer() ).ToStdString();
-        fpObj["pads"]  = static_cast<int>( fp->Pads().size() );
-        fpObj["lib"]   = fp->GetFPIDAsString().ToStdString();
-
-        int attrs = fp->GetAttributes();
-        if( attrs & FP_SMD )
-            fpObj["attr"] = "SMD";
-        else if( attrs & FP_THROUGH_HOLE )
-            fpObj["attr"] = "THT";
-        else
-            fpObj["attr"] = "Other";
-
-        if( attrs & FP_DNP )
-            fpObj["dnp"] = true;
-        if( attrs & FP_EXCLUDE_FROM_BOM )
-            fpObj["exclude_from_bom"] = true;
-        if( attrs & FP_EXCLUDE_FROM_POS_FILES )
-            fpObj["exclude_from_pos"] = true;
-
-        footprintArr.push_back( fpObj );
-    }
-    j["footprints"] = footprintArr;
-
-    // ---- A5: Net details ----
-    nlohmann::json netArr = nlohmann::json::array();
-    for( NETINFO_ITEM* netItem : aBoard->GetNetInfo() )
-    {
-        nlohmann::json netObj;
-        netObj["name"]      = netItem->GetNetname().ToStdString();
-        netObj["code"]      = netItem->GetNetCode();
-
-        if( netItem->GetNetClass() )
-            netObj["netclass"] = netItem->GetNetClass()->GetName().ToStdString();
-        else
-            netObj["netclass"] = "Default";
-
-        netObj["node_count"] = static_cast<int>( aBoard->GetNodesCount( netItem->GetNetCode() ) );
-
-        netArr.push_back( netObj );
-    }
-    j["nets"] = netArr;
-
-    // ---- A6: Via type summary ----
-    int viaThrough    = 0;
-    int viaBlind      = 0;
-    int viaBuried     = 0;
-    int viaMicrovia   = 0;
-
-    for( PCB_TRACK* t : aBoard->Tracks() )
-    {
-        if( t->Type() != PCB_VIA_T )
-            continue;
-
-        PCB_VIA* via = static_cast<PCB_VIA*>( t );
-
-        switch( via->GetViaType() )
-        {
-        case VIATYPE::THROUGH:   viaThrough++;  break;
-        case VIATYPE::BLIND:     viaBlind++;    break;
-        case VIATYPE::BURIED:    viaBuried++;   break;
-        case VIATYPE::MICROVIA:  viaMicrovia++; break;
-        default:                                  break;
-        }
-    }
-
-    j["via_summary"]["total"]       = viaThrough + viaBlind + viaBuried + viaMicrovia;
-    j["via_summary"]["through"]     = viaThrough + viaBlind + viaBuried;
-    j["via_summary"]["microvia"]    = viaMicrovia;
-
-    // ---- A7: Zone summary ----
-    nlohmann::json zoneArr = nlohmann::json::array();
-    int zoneCount = 0;
-    for( ZONE* zone : aBoard->Zones() )
-    {
-        nlohmann::json zoneObj;
-        zoneObj["name"]         = zone->GetZoneName().ToStdString();
-        zoneObj["layer"]        = aBoard->GetLayerName( zone->GetLayer() ).ToStdString();
-        zoneObj["net"]          = zone->GetNetname().ToStdString();
-        zoneObj["is_copper"]    = zone->IsOnCopperLayer();
-        zoneObj["is_rule_area"] = zone->GetIsRuleArea();
-
-        zoneArr.push_back( zoneObj );
-        zoneCount++;
-    }
-    j["zone_summary"]["total"] = zoneCount;
-    j["zone_summary"]["zones"] = zoneArr;
-
-    // ---- A8: DRC summary ----
-    int drcErrors     = 0;
-    int drcWarnings   = 0;
-    int drcExclusions = 0;
-
-    for( PCB_MARKER* marker : aBoard->Markers() )
-    {
-        SEVERITY severity = marker->GetSeverity();
-
-        if( marker->IsTreatedAsExcluded() )
-            drcExclusions++;
-        else if( severity == RPT_SEVERITY_ERROR )
-            drcErrors++;
-        else if( severity == RPT_SEVERITY_WARNING )
-            drcWarnings++;
-    }
-
-    j["drc_summary"]["total"]      = drcErrors + drcWarnings + drcExclusions;
-    j["drc_summary"]["errors"]     = drcErrors;
-    j["drc_summary"]["warnings"]   = drcWarnings;
-    j["drc_summary"]["exclusions"] = drcExclusions;
-
-    return wxString::FromUTF8( j.dump( 2 ) );
 }
 
 
-void DIALOG_AI_LAYOUT_ANALYSIS::onAnalyzeClicked( wxCommandEvent& aEvent )
+void DIALOG_AI_LAYOUT_ANALYSIS::onClearHistoryClicked( wxCommandEvent& aEvent )
+{
+    wxUnusedVar( aEvent );
+    m_llm.clearHistory();
+    appendChat( _( "AI" ), _( "Conversation history cleared." ) );
+}
+
+
+void DIALOG_AI_LAYOUT_ANALYSIS::onLoadClicked( wxCommandEvent& aEvent )
 {
     wxUnusedVar( aEvent );
 
-    if( !m_frame )
+    if( !m_frame || !m_frame->GetBoard() )
     {
-        m_resultText->SetValue( _( "Error: No PCB editor frame available." ) );
+        appendChat( _( "AI" ), _( "No board loaded." ) );
         return;
     }
 
-    BOARD* board = m_frame->GetBoard();
+    m_board = m_frame->GetBoard();
+    wxString context = buildContextSummary();
 
-    if( !board )
-    {
-        m_resultText->SetValue( _( "Error: No board loaded." ) );
-        return;
-    }
+    m_llm.setSystemPrompt( _( "You are a PCB layout analysis assistant. "
+                              "Analyze the following board data and answer questions about it." )
+                           + wxT( "\n\n" ) + context );
 
-    int footprintCount = static_cast<int>( board->Footprints().size() );
-
-    int trackCount = 0;
-    int viaCount   = 0;
-
-    for( PCB_TRACK* t : board->Tracks() )
-    {
-        if( t->Type() == PCB_VIA_T )
-            viaCount++;
-        else
-            trackCount++;
-    }
-
-    unsigned netCount = board->GetNetCount();
+    int sysTokens = AI_API_CLIENT::estimateTokens( context );
+    m_llm.trimHistory( 6000, sysTokens );
 
     wxString msg;
-    msg.Printf( "%s\n\n"
-                "  %-20s %d\n"
-                "  %-20s %d\n"
-                "  %-20s %d\n"
-                "  %-20s %u\n"
-                "  %-20s %d\n",
-                _( "Board Analysis Results" ),
-                _( "Footprint count:" ), footprintCount,
-                _( "Track count:" ), trackCount,
-                _( "Via count:" ), viaCount,
-                _( "Net count:" ), netCount,
-                _( "Copper layers:" ), board->GetCopperLayerCount() );
+    msg.Printf( _( "Board context loaded.\n%s\n%d footprints, %d nets, %d tracks, %d zones." ),
+                m_board->GetFileName(),
+                static_cast<int>( m_board->Footprints().size() ),
+                static_cast<int>( m_board->GetNetCount() ),
+                static_cast<int>( m_board->Tracks().size() ),
+                static_cast<int>( m_board->Zones().size() ) );
+    appendChat( _( "AI" ), msg );
+    m_contextLoaded = true;
+}
 
-    // Layer details
-    msg += wxT( "\n" ) + _( "Layer stackup:" ) + wxT( "\n" );
-    for( int i = 0; i < board->GetCopperLayerCount(); i++ )
+
+wxString DIALOG_AI_LAYOUT_ANALYSIS::buildContextSummary() const
+{
+    if( !m_board ) return _( "No board loaded." );
+
+    wxString sum;
+    sum.Printf( _( "Board: %s, Copper layers: %d\n\n" ),
+                m_board->GetFileName(),
+                m_board->GetCopperLayerCount() );
+
+    // Layer stackup
+    sum += _( "Layer stackup:\n" );
+    for( int i = 0; i < m_board->GetCopperLayerCount(); i++ )
     {
-        PCB_LAYER_ID layerId = static_cast<PCB_LAYER_ID>( i );
-        msg += wxString::Format( wxT( "  %-20s (%s)\n" ),
-                                 board->GetLayerName( layerId ),
-                                 LAYER::ShowType( board->GetLayerType( layerId ) ) );
+        PCB_LAYER_ID lid = static_cast<PCB_LAYER_ID>( i );
+        sum += wxString::Format( wxT( "  %s (%s)\n" ),
+                                 m_board->GetLayerName( lid ),
+                                 LAYER::ShowType( m_board->GetLayerType( lid ) ) );
     }
 
     // Board dimensions
-    BOX2I bbox = board->ComputeBoundingBox( false, false );
-    msg += wxString::Format( wxT( "\n%s %.2f x %.2f mm\n" ),
-                             _( "Board size:" ),
-                             pcbIUScale.IUTomm( bbox.GetWidth() ),
-                             pcbIUScale.IUTomm( bbox.GetHeight() ) );
+    BOX2I bb = m_board->ComputeBoundingBox( false, false );
+    sum += wxString::Format( wxT( "\nSize: %.1f x %.1f mm\n" ),
+                             pcbIUScale.IUTomm( bb.GetWidth() ),
+                             pcbIUScale.IUTomm( bb.GetHeight() ) );
 
     // Design rules
-    BOARD_DESIGN_SETTINGS& dsnSettings = board->GetDesignSettings();
-    msg += wxString::Format( wxT( "\n%s\n"
-                                  "  %-28s %.3f mm\n"
-                                  "  %-28s %.3f mm\n"
-                                  "  %-28s %.3f mm\n"
-                                  "  %-28s %.3f mm\n" ),
-                             _( "Design rules:" ),
-                             _( "Min track width:" ),
-                             pcbIUScale.IUTomm( dsnSettings.m_TrackMinWidth ),
-                             _( "Min clearance:" ),
-                             pcbIUScale.IUTomm( dsnSettings.m_MinClearance ),
-                             _( "Min via diameter:" ),
-                             pcbIUScale.IUTomm( dsnSettings.m_ViasMinSize ),
-                             _( "Min via drill:" ),
-                             pcbIUScale.IUTomm( dsnSettings.m_MinThroughDrill ) );
+    BOARD_DESIGN_SETTINGS& ds = m_board->GetDesignSettings();
+    sum += wxString::Format( _( "\nDesign rules: min track %.3fmm, clearance %.3fmm, "
+                                "via %.3fmm, drill %.3fmm\n" ),
+                             pcbIUScale.IUTomm( ds.m_TrackMinWidth ),
+                             pcbIUScale.IUTomm( ds.m_MinClearance ),
+                             pcbIUScale.IUTomm( ds.m_ViasMinSize ),
+                             pcbIUScale.IUTomm( ds.m_MinThroughDrill ) );
 
-    // ---- A4: Footprint overview ----
-    int fpSMD = 0;
-    int fpTHT = 0;
-    for( FOOTPRINT* fp : board->Footprints() )
+    // Footprints (top 50)
+    int fpCount = static_cast<int>( m_board->Footprints().size() );
+    sum += wxString::Format( _( "\nFootprints (%d total):\n" ), fpCount );
+    int shown = 0;
+    for( FOOTPRINT* fp : m_board->Footprints() )
     {
-        if( fp->GetAttributes() & FP_SMD )
-            fpSMD++;
-        else if( fp->GetAttributes() & FP_THROUGH_HOLE )
-            fpTHT++;
-    }
-    msg += wxString::Format( wxT( "\n%s\n"
-                                  "  %-20s %d (%d SMD, %d THT)\n" ),
-                             _( "Footprint overview:" ),
-                             _( "Total:" ), footprintCount, fpSMD, fpTHT );
-
-    // Show first 15 footprints
-    int fpCount = 0;
-    for( FOOTPRINT* fp : board->Footprints() )
-    {
-        if( fpCount >= 15 )
-        {
-            msg += wxString::Format( wxT( "  ... (%d more)\n" ),
-                                     footprintCount - 15 );
-            break;
-        }
-        msg += wxString::Format( wxT( "  %-12s %-20s %s (%d pads)\n" ),
-                                 fp->GetReference(), fp->GetValue(),
-                                 board->GetLayerName( fp->GetLayer() ),
+        if( shown++ >= 50 ) { sum += _( "  ... (truncated)\n" ); break; }
+        const char* attr = ( fp->GetAttributes() & FP_SMD ) ? "SMD"
+                : ( fp->GetAttributes() & FP_THROUGH_HOLE ) ? "THT" : "Other";
+        sum += wxString::Format( wxT( "  %s: %s [%s] on %s, %d pads\n" ),
+                                 fp->GetReference(), fp->GetValue(), attr,
+                                 m_board->GetLayerName( fp->GetLayer() ),
                                  static_cast<int>( fp->Pads().size() ) );
-        fpCount++;
     }
 
-    // ---- A5-A6: Net & via info ----
-    // Count vias by type
-    int viaThr = 0;
-    int viaBb  = 0;
-    int viaUv  = 0;
-    for( PCB_TRACK* t : board->Tracks() )
-    {
-        if( t->Type() != PCB_VIA_T )
-            continue;
-        PCB_VIA* via = static_cast<PCB_VIA*>( t );
-        switch( via->GetViaType() )
-        {
-        case VIATYPE::THROUGH:   viaThr++;  break;
-        case VIATYPE::BLIND:     viaBb++;   break;
-        case VIATYPE::BURIED:    viaBb++;   break;
-        case VIATYPE::MICROVIA:  viaUv++;   break;
-        }
-    }
-    msg += wxString::Format( wxT( "\n%s\n"
-                                  "  %-28s %u (%d nodes)\n"
-                                  "  %-28s %d (through/blind: %d, microvia: %d)\n" ),
-                             _( "Connectivity:" ),
-                             _( "Nets:" ), netCount, board->GetNodesCount(),
-                             _( "Vias:" ), viaCount, viaThr + viaBb, viaUv );
-
-    // Show first 10 nets
+    // Nets (top 30)
+    unsigned netCount = m_board->GetNetCount();
+    sum += wxString::Format( _( "\nNets (%u total):\n" ), netCount );
     int netShown = 0;
-    for( NETINFO_ITEM* netItem : board->GetNetInfo() )
+    for( NETINFO_ITEM* netItem : m_board->GetNetInfo() )
     {
-        if( netShown >= 10 )
-            break;
-        wxString ncName = netItem->GetNetClass() ? netItem->GetNetClass()->GetName() : _( "Default" );
-        msg += wxString::Format( wxT( "  %-20s  %-12s  %d pads\n" ),
-                                 netItem->GetNetname(),
-                                 ncName,
-                                 static_cast<int>( board->GetNodesCount( netItem->GetNetCode() ) ) );
-        netShown++;
+        if( netShown++ >= 30 ) { sum += _( "  ... (truncated)\n" ); break; }
+        wxString nc = netItem->GetNetClass() ? netItem->GetNetClass()->GetName() : _( "Default" );
+        sum += wxString::Format( wxT( "  %s [%s] %d nodes\n" ),
+                                 netItem->GetNetname(), nc,
+                                 static_cast<int>( m_board->GetNodesCount( netItem->GetNetCode() ) ) );
     }
-    if( static_cast<unsigned>( netShown ) < netCount )
-        msg += wxString::Format( wxT( "  ... (%d more nets)\n" ), netCount - netShown );
 
-    // ---- A7: Zone summary ----
-    int zoneCount = static_cast<int>( board->Zones().size() );
-    int copperZones = 0;
-    for( ZONE* zone : board->Zones() )
+    // Zone summary
+    int zoneCount = static_cast<int>( m_board->Zones().size() );
+    sum += wxString::Format( _( "\nZones (%d total):\n" ), zoneCount );
+    for( ZONE* zone : m_board->Zones() )
     {
-        if( zone->IsOnCopperLayer() )
-            copperZones++;
-    }
-    msg += wxString::Format( wxT( "\n%s\n"
-                                  "  %-20s %d (%d copper, %d other)\n" ),
-                             _( "Zones:" ),
-                             _( "Total:" ), zoneCount, copperZones, zoneCount - copperZones );
-
-    // Show zone list
-    for( ZONE* zone : board->Zones() )
-    {
-        msg += wxString::Format( wxT( "  %-20s %-12s net: %s%s\n" ),
+        sum += wxString::Format( wxT( "  %s on %s, net=%s%s\n" ),
                                  zone->GetZoneName(),
-                                 board->GetLayerName( zone->GetLayer() ),
+                                 m_board->GetLayerName( zone->GetLayer() ),
                                  zone->GetNetname().IsEmpty() ? _( "(none)" ) : zone->GetNetname(),
                                  zone->GetIsRuleArea() ? _( " [rule area]" ) : wxT( "" ) );
     }
 
-    // ---- A8: DRC summary ----
-    int drcErrors     = 0;
-    int drcWarnings   = 0;
-    int drcExclusions = 0;
-    for( PCB_MARKER* marker : board->Markers() )
+    // DRC
+    int drcErr = 0, drcWarn = 0, drcExc = 0;
+    for( PCB_MARKER* m : m_board->Markers() )
     {
-        if( marker->IsTreatedAsExcluded() )
-            drcExclusions++;
-        else
-        {
-            SEVERITY sev = marker->GetSeverity();
-            if( sev == RPT_SEVERITY_ERROR )
-                drcErrors++;
-            else if( sev == RPT_SEVERITY_WARNING )
-                drcWarnings++;
-        }
+        if( m->IsTreatedAsExcluded() ) drcExc++;
+        else if( m->GetSeverity() == RPT_SEVERITY_ERROR ) drcErr++;
+        else if( m->GetSeverity() == RPT_SEVERITY_WARNING ) drcWarn++;
     }
-    msg += wxString::Format( wxT( "\n%s\n"
-                                  "  %-20s %d\n"
-                                  "  %-20s %d\n"
-                                  "  %-20s %d\n"
-                                  "  %-20s %d\n" ),
-                             _( "DRC Summary:" ),
-                             _( "Total violations:" ), drcErrors + drcWarnings + drcExclusions,
-                             _( "Errors:" ), drcErrors,
-                             _( "Warnings:" ), drcWarnings,
-                             _( "Exclusions:" ), drcExclusions );
+    sum += wxString::Format( _( "\nDRC: %d errors, %d warnings, %d exclusions" ),
+                             drcErr, drcWarn, drcExc );
 
-    wxString jsonStr = buildBoardContextJson( board );
-    msg += wxT( "\n\nJSON Context:\n" ) + jsonStr;
+    return sum;
+}
 
-    m_resultText->SetValue( msg );
+
+void DIALOG_AI_LAYOUT_ANALYSIS::onSendClicked( wxCommandEvent& aEvent )
+{
+    wxUnusedVar( aEvent );
+    wxString input = m_inputBox->GetValue().Strip( wxString::both );
+    if( input.IsEmpty() ) return;
+
+    appendChat( _( "You" ), input );
+    m_inputBox->Clear();
+
+    if( !m_contextLoaded )
+    {
+        appendChat( _( "AI" ), _( "Load board context first." ) );
+        return;
+    }
+
+    wxString cmd = input.BeforeFirst( ' ' ).Lower();
+    wxString args = input.AfterFirst( ' ' ); args.Trim( false );
+
+    if( cmd == wxT( "help" ) )
+        appendChat( _( "AI" ), handleHelp() );
+    else if( cmd == wxT( "summary" ) || cmd == wxT( "overview" ) )
+        appendChat( _( "AI" ), handleSummary() );
+    else if( cmd == wxT( "find" ) || cmd == wxT( "ref" ) || cmd == wxT( "symbol" ) )
+        appendChat( _( "AI" ), args.IsEmpty() ? _( "Usage: find <reference>" ) : handleFind( args ) );
+    else if( cmd == wxT( "net" ) )
+        appendChat( _( "AI" ), args.IsEmpty() ? _( "Usage: net <name>" ) : handleNet( args ) );
+    else if( cmd == wxT( "json" ) )
+        appendChat( _( "JSON" ), buildContextJson() );
+    else if( cmd == wxT( "clear" ) )
+        m_chatDisplay->Clear();
+    else if( !m_llm.isConfigured() )
+    {
+        if( !input.Contains( wxT( " " ) ) )
+            appendChat( _( "AI" ), handleFind( input ) );
+        else
+            appendChat( _( "AI" ), _( "LLM not configured. Click Settings, or type 'help'." ) );
+    }
+    else
+    {
+        appendChat( _( "AI" ), _( "Thinking..." ) );
+
+        wxString sysPrompt = _( "You are a PCB layout analysis assistant." )
+                             + wxT( "\n\n" ) + buildContextSummary();
+        m_llm.setSystemPrompt( sysPrompt );
+
+        int sysTokens = AI_API_CLIENT::estimateTokens( sysPrompt );
+        m_llm.trimHistory( 6000, sysTokens );
+
+        wxString response = m_llm.callBlocking( input );
+        m_chatDisplay->Remove( m_chatDisplay->GetLastPosition()
+                               - _( "AI> Thinking...\n\n" ).Length(),
+                               m_chatDisplay->GetLastPosition() );
+
+        if( response.IsEmpty() )
+            appendChat( _( "AI" ), m_llm.lastError() );
+        else
+            appendChat( _( "AI" ), response );
+    }
+}
+
+
+void DIALOG_AI_LAYOUT_ANALYSIS::onInputEnter( wxCommandEvent& aEvent ) { onSendClicked( aEvent ); }
+
+
+wxString DIALOG_AI_LAYOUT_ANALYSIS::handleHelp() const
+{
+    return _( "Commands: find <ref>, net <name>, summary, help, json, clear\n"
+              "Any other input is sent to LLM (if API key configured in Settings)." );
+}
+
+
+wxString DIALOG_AI_LAYOUT_ANALYSIS::handleSummary() const
+{
+    if( !m_board ) return _( "No board loaded." );
+
+    int fpc = static_cast<int>( m_board->Footprints().size() );
+    int trk = 0, via = 0;
+    for( PCB_TRACK* t : m_board->Tracks() )
+        ( t->Type() == PCB_VIA_T ) ? via++ : trk++;
+
+    return wxString::Format( _( "Board: %s, Layers: %d\n"
+                                "Footprints: %d, Tracks: %d, Vias: %d, Nets: %u, Zones: %d" ),
+                             m_board->GetFileName(),
+                             m_board->GetCopperLayerCount(),
+                             fpc, trk, via, m_board->GetNetCount(),
+                             static_cast<int>( m_board->Zones().size() ) );
+}
+
+
+wxString DIALOG_AI_LAYOUT_ANALYSIS::handleFind( const wxString& aRef ) const
+{
+    if( !m_board ) return _( "No board loaded." );
+
+    FOOTPRINT* fp = m_board->FindFootprintByReference( aRef );
+    if( !fp )
+        return wxString::Format( _( "Footprint '%s' not found." ), aRef );
+
+    wxString r;
+    const char* attr = ( fp->GetAttributes() & FP_SMD ) ? "SMD"
+            : ( fp->GetAttributes() & FP_THROUGH_HOLE ) ? "THT" : "Other";
+    r.Printf( wxT( "%s: %s [%s] on %s, %d pads, lib=%s" ),
+              fp->GetReference(), fp->GetValue(), attr,
+              m_board->GetLayerName( fp->GetLayer() ),
+              static_cast<int>( fp->Pads().size() ),
+              fp->GetFPIDAsString() );
+    return r;
+}
+
+
+wxString DIALOG_AI_LAYOUT_ANALYSIS::handleNet( const wxString& aNetName ) const
+{
+    if( !m_board ) return _( "No board loaded." );
+
+    NETINFO_ITEM* netItem = m_board->FindNet( aNetName );
+    if( !netItem )
+        return wxString::Format( _( "Net '%s' not found." ), aNetName );
+
+    int nodes = static_cast<int>( m_board->GetNodesCount( netItem->GetNetCode() ) );
+    wxString nc = netItem->GetNetClass() ? netItem->GetNetClass()->GetName() : _( "Default" );
+    return wxString::Format( _( "Net %s: netclass=%s, %d nodes" ),
+                             netItem->GetNetname(), nc, nodes );
+}
+
+
+wxString DIALOG_AI_LAYOUT_ANALYSIS::buildContextJson() const
+{
+    if( !m_board ) return wxT( "{}" );
+
+    nlohmann::json j;
+    j["type"] = "pcb_context";
+    j["board"]["filename"] = m_board->GetFileName().ToStdString();
+    j["board"]["layer_count"] = m_board->GetCopperLayerCount();
+    j["board"]["footprint_count"] = static_cast<int>( m_board->Footprints().size() );
+    j["board"]["net_count"] = m_board->GetNetCount();
+    j["board"]["zone_count"] = static_cast<int>( m_board->Zones().size() );
+
+    BOX2I bb = m_board->ComputeBoundingBox( false, false );
+    j["board"]["width_mm"] = pcbIUScale.IUTomm( bb.GetWidth() );
+    j["board"]["height_mm"] = pcbIUScale.IUTomm( bb.GetHeight() );
+
+    BOARD_DESIGN_SETTINGS& ds = m_board->GetDesignSettings();
+    j["board"]["design_rules"]["min_track_mm"] = pcbIUScale.IUTomm( ds.m_TrackMinWidth );
+    j["board"]["design_rules"]["min_clearance_mm"] = pcbIUScale.IUTomm( ds.m_MinClearance );
+    j["board"]["design_rules"]["min_via_mm"] = pcbIUScale.IUTomm( ds.m_ViasMinSize );
+    j["board"]["design_rules"]["min_drill_mm"] = pcbIUScale.IUTomm( ds.m_MinThroughDrill );
+
+    nlohmann::json fpArr = nlohmann::json::array();
+    for( FOOTPRINT* fp : m_board->Footprints() )
+    {
+        nlohmann::json fo;
+        fo["ref"] = fp->GetReference().ToStdString();
+        fo["value"] = fp->GetValue().ToStdString();
+        fo["layer"] = m_board->GetLayerName( fp->GetLayer() ).ToStdString();
+        fo["pads"] = static_cast<int>( fp->Pads().size() );
+        fo["lib"] = fp->GetFPIDAsString().ToStdString();
+        fpArr.push_back( fo );
+    }
+    j["footprints"] = fpArr;
+
+    nlohmann::json netArr = nlohmann::json::array();
+    for( NETINFO_ITEM* netItem : m_board->GetNetInfo() )
+    {
+        nlohmann::json no;
+        no["name"] = netItem->GetNetname().ToStdString();
+        no["code"] = netItem->GetNetCode();
+        no["netclass"] = netItem->GetNetClass() ? netItem->GetNetClass()->GetName().ToStdString() : "Default";
+        no["nodes"] = static_cast<int>( m_board->GetNodesCount( netItem->GetNetCode() ) );
+        netArr.push_back( no );
+    }
+    j["nets"] = netArr;
+
+    int drcErr = 0, drcWarn = 0, drcExc = 0;
+    for( PCB_MARKER* m : m_board->Markers() )
+    {
+        if( m->IsTreatedAsExcluded() ) drcExc++;
+        else if( m->GetSeverity() == RPT_SEVERITY_ERROR ) drcErr++;
+        else if( m->GetSeverity() == RPT_SEVERITY_WARNING ) drcWarn++;
+    }
+    j["drc"]["errors"] = drcErr; j["drc"]["warnings"] = drcWarn;
+    j["drc"]["exclusions"] = drcExc; j["drc"]["total"] = drcErr + drcWarn + drcExc;
+
+    return wxString::FromUTF8( j.dump( 2 ) );
 }
