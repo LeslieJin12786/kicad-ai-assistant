@@ -1,17 +1,11 @@
 /*
- * This program source code file is part of KiCad, a free EDA CAD application.
- *
- * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
- *
- * This program is free software; you can redistribute it and/or
- * modify it under the terms of the GNU General Public License
- * as published by the Free Software Foundation; either version 2
- * of the License, or (at your option) any later version.
+ * KiCad AI 原理图助手 — 现代化对话式 UI
+ * 复用 AI_CHAT_PANEL，保留本地命令系统（找/网/脚/概览/帮助）
  */
-
 #include "dialog_ai_schematic_review.h"
 
-#include <algorithm>
+#include <ai/ai_chat_panel.h>
+#include <ai/ai_settings.h>
 #include <erc/erc_settings.h>
 #include <marker_base.h>
 #include <sch_edit_frame.h>
@@ -28,155 +22,573 @@
 #include <title_block.h>
 
 #include <nlohmann/json.hpp>
-
 #include <wx/button.h>
-#include <wx/font.h>
 #include <wx/sizer.h>
-#include <wx/textctrl.h>
+#include <wx/stattext.h>
+#include <wx/stdpaths.h>
 
 
-DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent ) :
-        DIALOG_SHIM( aParent, wxID_ANY, _( "AI Schematic Review" ),
-                     wxDefaultPosition, wxSize( 600, 500 ),
-                     wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER ),
-        m_frame( aParent ),
-        m_contextLoaded( false )
+DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent )
+    : DIALOG_SHIM( aParent, wxID_ANY, _( "AI 原理图助手" ),
+                   wxDefaultPosition, wxSize( 520, 700 ),
+                   wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX ),
+      m_frame( aParent ),
+      m_loaded( false )
 {
-    m_settings = ai_settings_load();
-    m_llm.setSettings( m_settings );
+    auto* ms = new wxBoxSizer( wxVERTICAL );
 
-    wxBoxSizer* mainSizer = new wxBoxSizer( wxVERTICAL );
+    // === 顶部工具栏 ===
+    auto* toolbar = new wxPanel( this );
+    toolbar->SetBackgroundColour( wxColour( 245, 245, 245 ) );
+    auto* ts = new wxBoxSizer( wxVERTICAL );
 
-    m_chatDisplay = new wxTextCtrl( this, wxID_ANY, wxEmptyString,
-                                    wxDefaultPosition, wxDefaultSize,
-                                    wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 );
-    m_chatDisplay->SetFont( wxFont( 10, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL,
-                                    wxFONTWEIGHT_NORMAL ) );
-    m_chatDisplay->SetValue( _( "Click \"Load Schematic Context\" to begin.\n"
-                                "Commands: find <ref>, net <name>, pin <ref> <num>, "
-                                "help, summary\n"
-                                "Or type any question to ask the AI.\n" ) );
-    m_chatDisplay->SetMinSize( wxSize( -1, 250 ) );
-    mainSizer->Add( m_chatDisplay, 1, wxEXPAND | wxALL, 10 );
+    auto* row1 = new wxBoxSizer( wxHORIZONTAL );
 
-    // Input
-    wxBoxSizer* inputSizer = new wxBoxSizer( wxHORIZONTAL );
-    m_inputBox = new wxTextCtrl( this, wxID_ANY, wxEmptyString,
-                                 wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER );
-    m_inputBox->SetHint( _( "Type a command or question..." ) );
-    inputSizer->Add( m_inputBox, 1, wxEXPAND | wxRIGHT, 5 );
-    m_sendBtn = new wxButton( this, wxID_ANY, _( "Send" ) );
-    inputSizer->Add( m_sendBtn, 0, wxEXPAND );
-    mainSizer->Add( inputSizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10 );
+    auto* titleLabel = new wxStaticText( toolbar, wxID_ANY, _( "AI 原理图助手" ) );
+    titleLabel->SetForegroundColour( wxColour( 30, 30, 30 ) );
+    titleLabel->SetFont( titleLabel->GetFont().Bold().Scaled( 1.2 ) );
+    row1->Add( titleLabel, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12 );
 
-    // Buttons
-    wxBoxSizer* btnSizer = new wxBoxSizer( wxHORIZONTAL );
-    m_loadBtn = new wxButton( this, wxID_ANY, _( "Load Schematic Context" ) );
-    m_loadBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_SCHEMATIC_REVIEW::onLoadClicked, this );
-    btnSizer->Add( m_loadBtn, 0, wxRIGHT, 10 );
+    row1->AddStretchSpacer();
 
-    wxButton* jsonBtn = new wxButton( this, wxID_ANY, _( "Show JSON" ) );
-    jsonBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
+    auto makeBtn = [&]( const wxString& label, auto handler ) -> wxButton*
     {
-        if( !m_contextLoaded )
-            appendChat( _( "AI" ), _( "Context not loaded. Click \"Load Schematic Context\" first." ) );
-        else
-            appendChat( _( "JSON" ), buildContextJson() );
-    } );
-    btnSizer->Add( jsonBtn, 0, wxRIGHT, 10 );
+        auto* btn = new wxButton( toolbar, wxID_ANY, label,
+                                  wxDefaultPosition, wxSize( 70, 28 ) );
+        btn->SetBackgroundColour( wxColour( 230, 230, 230 ) );
+        btn->SetForegroundColour( wxColour( 30, 30, 30 ) );
+        btn->Bind( wxEVT_BUTTON, handler, this );
+        return btn;
+    };
 
-    wxButton* settingsBtn = new wxButton( this, wxID_ANY, _( "Settings" ) );
-    settingsBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_SCHEMATIC_REVIEW::onSettingsClicked, this );
-    btnSizer->Add( settingsBtn, 0, wxRIGHT, 10 );
+    row1->Add( makeBtn( _( "评审模板" ), &DIALOG_AI_SCHEMATIC_REVIEW::onTemplates ),
+               0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
+    row1->Add( makeBtn( _( "知识库" ), &DIALOG_AI_SCHEMATIC_REVIEW::onKnowledge ),
+               0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
+    row1->Add( makeBtn( _( "设置" ), &DIALOG_AI_SCHEMATIC_REVIEW::onSettings ),
+               0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
+    row1->Add( makeBtn( _( "清空" ), &DIALOG_AI_SCHEMATIC_REVIEW::onClear ),
+               0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
 
-    wxButton* clearBtn = new wxButton( this, wxID_ANY, _( "Clear History" ) );
-    clearBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_SCHEMATIC_REVIEW::onClearHistoryClicked, this );
-    btnSizer->Add( clearBtn, 0, wxRIGHT, 10 );
+    auto* closeBtn = new wxButton( toolbar, wxID_CLOSE, _( "关闭" ),
+                                   wxDefaultPosition, wxSize( 50, 28 ) );
+    closeBtn->SetBackgroundColour( wxColour( 230, 230, 230 ) );
+    closeBtn->SetForegroundColour( wxColour( 30, 30, 30 ) );
+    closeBtn->Bind( wxEVT_BUTTON,
+        [this]( wxCommandEvent& ) { EndModal( wxID_CLOSE ); } );
+    row1->Add( closeBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8 );
 
-    wxButton* closeBtn = new wxButton( this, wxID_CLOSE, _( "Close" ) );
-    closeBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { EndModal( wxID_CLOSE ); } );
-    btnSizer->Add( closeBtn, 0 );
-    mainSizer->Add( btnSizer, 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 10 );
+    ts->Add( row1, 0, wxEXPAND | wxTOP | wxBOTTOM, 6 );
 
-    m_sendBtn->Bind( wxEVT_BUTTON, &DIALOG_AI_SCHEMATIC_REVIEW::onSendClicked, this );
-    m_inputBox->Bind( wxEVT_TEXT_ENTER, &DIALOG_AI_SCHEMATIC_REVIEW::onInputEnter, this );
+    // 统计信息
+    m_statsLabel = new wxStaticText( toolbar, wxID_ANY, wxEmptyString );
+    m_statsLabel->SetForegroundColour( wxColour( 120, 120, 120 ) );
+    m_statsLabel->SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT,
+                                   wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
+    ts->Add( m_statsLabel, 0, wxLEFT | wxBOTTOM, 14 );
 
-    SetSizer( mainSizer );
+    toolbar->SetSizer( ts );
+    ms->Add( toolbar, 0, wxEXPAND );
+
+    // === 聊天面板 ===
+    m_chatPanel = new AI_CHAT_PANEL( this );
+    m_chatPanel->hideHeader();
+
+    m_chatPanel->setContextFn( [this]() -> wxString { return systemPrompt(); } );
+
+    m_chatPanel->onPreProcess = [this]( const wxString& input ) -> bool
+    {
+        return preprocessInput( input );
+    };
+
+    ms->Add( m_chatPanel, 1, wxEXPAND );
+
+    // 加载知识库
+    wxString kd = wxStandardPaths::Get().GetUserConfigDir()
+                   + wxFileName::GetPathSeparator() + wxT( "kicad" )
+                   + wxFileName::GetPathSeparator() + wxT( "knowledge" );
+    m_kb.loadFromDirectory( kd );
+
+    // 自动加载原理图数据
+    rebuildCache();
+    m_extJson = sch_extractExtensions( &m_frame->Schematic() );
+    m_loaded = true;
+    updateStats();
+
+    SetSizer( ms );
     Layout();
-    m_inputBox->SetFocus();
     finishDialogSettings();
 }
 
 
-DIALOG_AI_SCHEMATIC_REVIEW::~DIALOG_AI_SCHEMATIC_REVIEW() {}
-
-
-void DIALOG_AI_SCHEMATIC_REVIEW::appendChat( const wxString& aRole, const wxString& aMsg )
+DIALOG_AI_SCHEMATIC_REVIEW::~DIALOG_AI_SCHEMATIC_REVIEW()
 {
-    m_chatDisplay->AppendText( wxString::Format( wxT( "%s> %s\n\n" ), aRole, aMsg ) );
 }
 
 
-void DIALOG_AI_SCHEMATIC_REVIEW::onSettingsClicked( wxCommandEvent& aEvent )
+// ===== Toolbar handlers =====
+
+void DIALOG_AI_SCHEMATIC_REVIEW::onTemplates( wxCommandEvent& )
 {
-    wxUnusedVar( aEvent );
-    if( ai_settings_show_dialog( this, m_settings ) )
+    auto groups = get_review_templates();
+    wxArrayString items;
+    std::vector<wxString> allNames;
+
+    for( auto& g : groups )
     {
-        m_llm.setSettings( m_settings );
-        m_llm.clearHistory();
-        appendChat( _( "AI" ), _( "Settings updated. History cleared." ) );
+        for( auto& t : g.templates )
+        {
+            items.Add( g.label + wxT( " / " ) + t.name
+                       + wxT( " — " ) + t.description );
+            allNames.push_back( t.name );
+        }
+    }
+
+    wxMultiChoiceDialog dlg( this, _( "选择评审模板（可多选）" ),
+                             _( "评审模板" ), items );
+    if( dlg.ShowModal() != wxID_OK )
+        return;
+
+    m_activeTemplates.Clear();
+    for( int idx : dlg.GetSelections() )
+        m_activeTemplates.Add( allNames[idx] );
+
+    if( m_activeTemplates.IsEmpty() )
+    {
+        m_chatPanel->appendMsg( wxT( "AI" ), _( "未选择模板。" ) );
+        return;
+    }
+
+    wxString msg = _( "已激活评审模板：\n" );
+    for( const auto& n : m_activeTemplates )
+        msg += wxT( "  • " ) + n + wxT( "\n" );
+    m_chatPanel->appendMsg( wxT( "AI" ), msg );
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::onKnowledge( wxCommandEvent& )
+{
+    auto res = m_kb.uploadFile( this );
+    if( !res.log.IsEmpty() )
+        m_chatPanel->appendMsg( wxT( "AI" ), res.log );
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::onSettings( wxCommandEvent& )
+{
+    AI_SETTINGS s = ai_settings_load();
+    if( ai_settings_show_dialog( this, s ) )
+    {
+        m_chatPanel->setSettings( s );
+        m_chatPanel->appendMsg( wxT( "AI" ), _( "设置已更新。" ) );
     }
 }
 
 
-void DIALOG_AI_SCHEMATIC_REVIEW::onClearHistoryClicked( wxCommandEvent& aEvent )
+void DIALOG_AI_SCHEMATIC_REVIEW::onClear( wxCommandEvent& )
 {
-    wxUnusedVar( aEvent );
-    m_llm.clearHistory();
-    appendChat( _( "AI" ), _( "Conversation history cleared." ) );
+    m_chatPanel->clearAll();
 }
 
 
-void DIALOG_AI_SCHEMATIC_REVIEW::onLoadClicked( wxCommandEvent& aEvent )
+// ===== Stats =====
+
+void DIALOG_AI_SCHEMATIC_REVIEW::updateStats()
 {
-    wxUnusedVar( aEvent );
-    rebuildContextCache();
+    int pinCount = 0;
+    for( auto& [k, v] : m_sym )
+        pinCount += (int) v.pins.size();
 
-    wxString context = buildContextSummary();
-    m_llm.setSystemPrompt( _( "You are a PCB schematic analysis assistant. "
-                              "Analyze the following schematic data and answer questions about it." )
-                           + wxT( "\n\n" ) + context );
-
-    // Trim to ~6000 tokens leaving room for conversation
-    int sysTokens = AI_API_CLIENT::estimateTokens( m_llm.settings().endpoint );
-    m_llm.trimHistory( 6000, sysTokens );
-
-    wxString msg;
-    msg.Printf( _( "Schematic context loaded.\n%d symbols, %d nets indexed.\n"
-                   "Try: find <ref>, net <name>, pin <ref> <num>, or ask any question." ),
-                static_cast<int>( m_symbolCache.size() ),
-                static_cast<int>( m_netCache.size() ) );
-    appendChat( _( "AI" ), msg );
-    m_contextLoaded = true;
+    m_statsLabel->SetLabel( wxString::Format(
+        _( "%d 元件 | %d 网络 | %d 引脚" ),
+        (int) m_sym.size(), (int) m_net.size(), pinCount ) );
 }
 
 
-void DIALOG_AI_SCHEMATIC_REVIEW::rebuildContextCache()
+// ===== Command preprocessing =====
+
+bool DIALOG_AI_SCHEMATIC_REVIEW::preprocessInput( const wxString& aInput )
 {
-    m_symbolCache.clear();
-    m_netCache.clear();
+    wxString input = aInput.Strip( wxString::both );
+    if( input.IsEmpty() )
+        return true;
 
-    SCHEMATIC& sch = m_frame->Schematic();
-    SCH_SHEET_LIST sheetList = sch.Hierarchy();
+    wxString cmd = input.BeforeFirst( ' ' );
+    wxString args = input.AfterFirst( ' ' );
+    args.Trim( false );
+    cmd.MakeLower();
 
-    for( const SCH_SHEET_PATH& sheetPath : sheetList )
+    if( cmd == wxT( "帮助" ) || cmd == wxT( "help" ) )
     {
-        SCH_SCREEN* screen = sheetPath.LastScreen();
-        if( !screen ) continue;
+        m_chatPanel->appendMsg( wxT( "AI" ), cmdHelp() );
+        return true;
+    }
 
-        for( SCH_ITEM* item : screen->Items() )
+    if( cmd == wxT( "概览" ) || cmd == wxT( "summary" ) )
+    {
+        m_chatPanel->appendMsg( wxT( "AI" ), cmdSummary() );
+        return true;
+    }
+
+    if( cmd == wxT( "找" ) || cmd == wxT( "find" ) || cmd == wxT( "元件" ) )
+    {
+        m_chatPanel->appendMsg( wxT( "AI" ),
+            args.IsEmpty() ? _( "用法: 找 <位号>（如 找 U1）" )
+                           : cmdFind( args ) );
+        return true;
+    }
+
+    if( cmd == wxT( "网" ) || cmd == wxT( "net" ) )
+    {
+        m_chatPanel->appendMsg( wxT( "AI" ),
+            args.IsEmpty() ? _( "用法: 网 <网络名>（如 网 VCC）" )
+                           : cmdNet( args ) );
+        return true;
+    }
+
+    if( cmd == wxT( "脚" ) || cmd == wxT( "pin" ) )
+    {
+        wxString ref = args.BeforeFirst( ' ' );
+        wxString num = args.AfterFirst( ' ' );
+        num.Trim( false );
+        m_chatPanel->appendMsg( wxT( "AI" ),
+            ( ref.IsEmpty() || num.IsEmpty() )
+                ? _( "用法: 脚 <位号> <脚号>（如 脚 U1 1）" )
+                : cmdPin( ref, num ) );
+        return true;
+    }
+
+    if( cmd == wxT( "清空" ) || cmd == wxT( "clear" ) )
+    {
+        wxCommandEvent dummy;
+        onClear( dummy );
+        return true;
+    }
+
+    return false;
+}
+
+
+// ===== Context building =====
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt() const
+{
+    wxString p;
+
+    if( !m_activeTemplates.IsEmpty() )
+    {
+        p += _( "你是一位资深硬件工程师，请按照以下评审标准进行分析：\n\n" );
+        for( const auto& tn : m_activeTemplates )
+        {
+            auto pr = find_template_prompt( tn );
+            if( !pr.IsEmpty() )
+                p += pr + wxT( "\n\n---\n\n" );
+        }
+    }
+    else
+    {
+        p += _( "你是一位资深逆变器硬件工程师，精通功率电子拓扑设计、"
+                "MOSFET/IGBT驱动电路、磁性元件设计、EMC和热设计。"
+                "请基于以下原理图数据，重点评审：1)功率拓扑合理性 2)关键器件选型 3)驱动电路设计 4)保护电路完整性。"
+                "回答要专业、准确、简洁。注意：本文件可能只是整个项目的一个子板，未连接引脚可能是与其他板的接口，无需关注。\n\n" );
+    }
+
+    if( !m_kb.isEmpty() )
+    {
+        wxString ksr = m_kb.keywordSearch(
+            _( "逆变器 功率 MOSFET IGBT 驱动 变压器 电感 EMC 热设计" ), 5 );
+        if( !ksr.IsEmpty() )
+            p += wxT( "## 参考资料\n" ) + ksr + wxT( "\n" );
+    }
+
+    p += buildContext();
+    return p;
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::buildContext() const
+{
+    wxString s;
+    SCHEMATIC& sch = m_frame->Schematic();
+
+    // Categorize components for inverter review
+    struct CompInfo {
+        wxString ref, value, footprint, libId;
+        std::vector<wxString> pinDesc;
+    };
+
+    std::vector<CompInfo> powerSemi, drivers, controlIc, magnetics, connectors, other;
+    std::map<wxString, std::vector<wxString>> powerNets;
+    int totalComps = 0, totalPins = 0;
+
+    for( auto& sp : sch.Hierarchy() )
+    {
+        SCH_SCREEN* sc = sp.LastScreen();
+        if( !sc )
+            continue;
+
+        for( SCH_ITEM* item : sc->Items() )
+        {
+            if( item->Type() != SCH_SYMBOL_T )
+                continue;
+
+            SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
+            wxString ref = sym->GetField( FIELD_T::REFERENCE )->GetText();
+            wxString val = sym->GetField( FIELD_T::VALUE )->GetText();
+            wxString fp  = sym->GetField( FIELD_T::FOOTPRINT )->GetText();
+            wxString libId = sym->GetSymbolIDAsString();
+            wxString refPrefix = ref.Left( 1 ).Upper();
+
+            CompInfo ci;
+            ci.ref = ref;
+            ci.value = val;
+            ci.footprint = fp;
+            ci.libId = libId;
+
+            for( SCH_PIN* pin : sym->GetPins( &sp ) )
+            {
+                wxString pnum  = pin->GetNumber();
+                wxString pname = pin->GetName();
+                wxString pnet  = pin->GetDefaultNetName( sp );
+                wxString ptype = pin->GetElectricalTypeName();
+
+                ci.pinDesc.push_back( wxString::Format( wxT( "%s:%s→%s" ),
+                                                        pnum, pname, pnet ) );
+
+                if( ptype.Lower().Contains( wxT( "power" ) )
+                    || pnet.Upper().Contains( wxT( "VCC" ) )
+                    || pnet.Upper().Contains( wxT( "VDC" ) )
+                    || pnet.Upper().Contains( wxT( "GND" ) )
+                    || pnet.Upper().Contains( wxT( "VBUS" ) )
+                    || pnet.Upper().Contains( wxT( "+15V" ) )
+                    || pnet.Upper().Contains( wxT( "-15V" ) )
+                    || pnet.Upper().Contains( wxT( "HV+" ) )
+                    || pnet.Upper().Contains( wxT( "HV-" ) ) )
+                {
+                    powerNets[pnet].push_back(
+                            wxString::Format( wxT( "%s.%s" ), ref, pnum ) );
+                }
+
+                totalPins++;
+            }
+
+            totalComps++;
+
+            if( refPrefix == wxT( "Q" ) || refPrefix == wxT( "M" )
+                || libId.Lower().Contains( wxT( "mosfet" ) )
+                || libId.Lower().Contains( wxT( "igbt" ) ) )
+                powerSemi.push_back( ci );
+            else if( refPrefix == wxT( "T" ) || refPrefix == wxT( "L" )
+                     || libId.Lower().Contains( wxT( "transformer" ) )
+                     || libId.Lower().Contains( wxT( "inductor" ) ) )
+                magnetics.push_back( ci );
+            else if( refPrefix == wxT( "U" ) || refPrefix == wxT( "IC" ) )
+            {
+                if( libId.Lower().Contains( wxT( "driver" ) )
+                    || libId.Lower().Contains( wxT( "ir21" ) )
+                    || libId.Lower().Contains( wxT( "ir20" ) ) )
+                    drivers.push_back( ci );
+                else
+                    controlIc.push_back( ci );
+            }
+            else if( refPrefix == wxT( "J" ) || refPrefix == wxT( "P" ) )
+                connectors.push_back( ci );
+            else
+                other.push_back( ci );
+        }
+    }
+
+    // Count nets
+    std::set<wxString> netNames;
+    for( auto& sp : sch.Hierarchy() )
+    {
+        SCH_SCREEN* sc = sp.LastScreen();
+        if( !sc ) continue;
+        for( SCH_ITEM* item : sc->Items() )
         {
             if( item->Type() != SCH_SYMBOL_T ) continue;
+            SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
+            for( SCH_PIN* pin : sym->GetPins( &sp ) )
+                netNames.insert( pin->GetDefaultNetName( sp ) );
+        }
+    }
+
+    s.Printf( wxT( "## 原理图概览\n文件: %s\n元件: %d 个, 网络: %d 个, 引脚: %d 个\n\n" ),
+              sch.GetFileName(), totalComps, (int) netNames.size(), totalPins );
+
+    auto fmtComps = []( const wxString& title, const std::vector<CompInfo>& comps,
+                        int maxPins = 6 ) -> wxString
+    {
+        if( comps.empty() ) return wxEmptyString;
+        wxString r = wxT( "### " ) + title + wxT( "\n" );
+        for( auto& c : comps )
+        {
+            r += wxString::Format( wxT( "- %s (%s) FP:%s " ),
+                                   c.ref, c.value, c.footprint );
+            int shown = 0;
+            for( auto& pd : c.pinDesc )
+            {
+                if( shown++ >= maxPins ) { r += wxT( "..." ); break; }
+                r += wxT( "[" ) + pd + wxT( "] " );
+            }
+            r += wxT( "\n" );
+        }
+        return r;
+    };
+
+    s += fmtComps( _( "功率半导体" ), powerSemi, 4 );
+    s += fmtComps( _( "驱动IC" ), drivers, 8 );
+    s += fmtComps( _( "控制IC" ), controlIc, 6 );
+    s += fmtComps( _( "磁性元件" ), magnetics, 6 );
+    s += fmtComps( _( "连接器" ), connectors, 4 );
+
+    if( !powerNets.empty() )
+    {
+        s += wxT( "\n### 电源网络\n" );
+        for( auto& [net, pins] : powerNets )
+        {
+            s += wxString::Format( wxT( "- %s (%d引脚): " ), net, (int) pins.size() );
+            int pc = 0;
+            for( auto& p : pins )
+            {
+                if( pc++ >= 10 ) { s += wxT( "..." ); break; }
+                s += p + wxT( " " );
+            }
+            s += wxT( "\n" );
+        }
+    }
+
+    if( !other.empty() )
+    {
+        std::map<wxString, int> typeCount;
+        for( auto& c : other )
+        {
+            wxString prefix = c.ref;
+            while( prefix.length() > 0 && wxIsdigit( prefix.Last() ) )
+                prefix.RemoveLast();
+            typeCount[prefix]++;
+        }
+        s += wxT( "\n### 其他器件统计\n" );
+        for( auto& [prefix, count] : typeCount )
+            s += wxString::Format( wxT( "- %s: %d 个\n" ), prefix, count );
+    }
+
+    return s;
+}
+
+
+// ===== Local commands =====
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdHelp() const
+{
+    return _( "可用命令：\n"
+              "  找 <位号>      — 查找元件详情（如：找 U1）\n"
+              "  网 <网络名>     — 查看网络连接（如：网 VCC）\n"
+              "  脚 <位号> <脚号> — 查看引脚信息（如：脚 U1 1）\n"
+              "  概览            — 原理图统计摘要\n"
+              "  帮助            — 显示此帮助\n\n"
+              "其他输入将发送给 AI 大模型分析。" );
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdSummary() const
+{
+    int pinCount = 0;
+    for( auto& [k, v] : m_sym )
+        pinCount += (int) v.pins.size();
+
+    wxString s;
+    s.Printf( _( "原理图概览：\n  图纸：%d 页\n  元件：%d 个\n  网络：%d 个\n  引脚：%d 个" ),
+              (int) m_frame->Schematic().Hierarchy().size(),
+              (int) m_sym.size(), (int) m_net.size(), pinCount );
+    return s;
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdFind( const wxString& aRef ) const
+{
+    auto it = m_sym.find( aRef.Upper() );
+    if( it == m_sym.end() )
+        return wxString::Format( _( "找不到元件 '%s'。" ), aRef );
+
+    auto& cs = it->second;
+    wxString r;
+    r.Printf( wxT( "%s: %s\n  封装: %s\n  引脚: %d 个\n" ),
+              cs.ref, cs.value,
+              cs.footprint.IsEmpty() ? _( "无" ) : cs.footprint,
+              (int) cs.pins.size() );
+
+    for( auto& p : cs.pins )
+        r += wxString::Format( wxT( "  %s %-12s [%-8s] → %s\n" ),
+                               p.number, p.name, p.type, p.net );
+    return r;
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdNet( const wxString& aName ) const
+{
+    auto it = m_net.find( aName );
+    if( it == m_net.end() )
+        return wxString::Format( _( "找不到网络 '%s'。" ), aName );
+
+    auto& net = it->second;
+    wxString r;
+    r.Printf( _( "网络 %s: %d 个引脚\n" ), net.name, (int) net.pins.size() );
+
+    int shown = 0;
+    for( auto& [rk, pins] : net.pinsByRef )
+    {
+        wxString dr = m_sym.count( rk ) ? m_sym.at( rk ).ref : rk;
+        for( auto& p : pins )
+        {
+            if( shown++ >= 20 ) break;
+            r += wxString::Format( wxT( "  %s.%s %-12s [%s]\n" ),
+                                   dr, p.number, p.name, p.type );
+        }
+        if( shown >= 20 ) break;
+    }
+    return r;
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdPin( const wxString& aRef,
+                                              const wxString& aNum ) const
+{
+    auto it = m_sym.find( aRef.Upper() );
+    if( it == m_sym.end() )
+        return wxString::Format( _( "找不到元件 '%s'。" ), aRef );
+
+    for( auto& p : it->second.pins )
+    {
+        if( p.number == aNum )
+        {
+            return wxString::Format( wxT( "%s 脚 %s:\n  名称: %s\n  类型: %s\n  网络: %s" ),
+                                     it->second.ref, p.number,
+                                     p.name, p.type, p.net );
+        }
+    }
+
+    return wxString::Format( _("%s 没有 %s 脚。" ), it->second.ref, aNum );
+}
+
+
+// ===== Cache rebuild =====
+
+void DIALOG_AI_SCHEMATIC_REVIEW::rebuildCache()
+{
+    m_sym.clear();
+    m_net.clear();
+
+    for( auto& sp : m_frame->Schematic().Hierarchy() )
+    {
+        SCH_SCREEN* sc = sp.LastScreen();
+        if( !sc )
+            continue;
+
+        for( SCH_ITEM* item : sc->Items() )
+        {
+            if( item->Type() != SCH_SYMBOL_T )
+                continue;
 
             SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
             wxString ref = sym->GetField( FIELD_T::REFERENCE )->GetText();
@@ -185,326 +597,95 @@ void DIALOG_AI_SCHEMATIC_REVIEW::rebuildContextCache()
                 key = sym->GetField( FIELD_T::VALUE )->GetText().Upper();
 
             CachedSymbol cs;
-            cs.ref = ref; cs.value = sym->GetField( FIELD_T::VALUE )->GetText();
+            cs.ref       = ref;
+            cs.value     = sym->GetField( FIELD_T::VALUE )->GetText();
             cs.footprint = sym->GetField( FIELD_T::FOOTPRINT )->GetText();
-            cs.libId = sym->GetSymbolIDAsString();
-            cs.sheet = sheetPath.GetPageNumber();
+            cs.libId     = sym->GetSymbolIDAsString();
+            cs.sheet     = sp.GetPageNumber();
             cs.unitCount = sym->GetUnitCount();
 
-            for( SCH_PIN* pin : sym->GetPins( &sheetPath ) )
+            for( SCH_PIN* pin : sym->GetPins( &sp ) )
             {
                 CachedPin cp;
-                cp.number = pin->GetNumber(); cp.name = pin->GetName();
-                cp.type = pin->GetElectricalTypeName();
-                cp.net = pin->GetDefaultNetName( sheetPath );
+                cp.number = pin->GetNumber();
+                cp.name   = pin->GetName();
+                cp.type   = pin->GetElectricalTypeName();
+                cp.net    = pin->GetDefaultNetName( sp );
                 cs.pins.push_back( cp );
-                m_netCache[cp.net].name = cp.net;
-                m_netCache[cp.net].pins.push_back( cp );
-                m_netCache[cp.net].pinsByRef[key].push_back( cp );
+
+                m_net[cp.net].name = cp.net;
+                m_net[cp.net].pins.push_back( cp );
+                m_net[cp.net].pinsByRef[key].push_back( cp );
             }
-            m_symbolCache[key] = cs;
+
+            m_sym[key] = cs;
         }
     }
 }
 
 
-wxString DIALOG_AI_SCHEMATIC_REVIEW::buildContextSummary() const
+// ===== Schematic extensions =====
+
+nlohmann::json DIALOG_AI_SCHEMATIC_REVIEW::sch_extractExtensions( SCHEMATIC* aSch )
 {
-    SCHEMATIC& sch = m_frame->Schematic();
-    wxString sum;
-    sum.Printf( _( "Schematic: %s, Sheets: %d, Symbols: %d, Nets: %d\n\n" ),
-                sch.GetFileName(),
-                static_cast<int>( sch.Hierarchy().size() ),
-                static_cast<int>( m_symbolCache.size() ),
-                static_cast<int>( m_netCache.size() ) );
-
-    sum += _( "--- Symbols ---\n" );
-    int count = 0;
-    for( const auto& [key, s] : m_symbolCache )
-    {
-        if( count++ >= 80 ) { sum += _( "... (truncated)\n" ); break; }
-        sum += wxString::Format( wxT( "%s: %s, %d pins, fp=%s\n" ),
-                                 s.ref, s.value, static_cast<int>( s.pins.size() ), s.footprint );
-    }
-
-    sum += _( "\n--- Nets (top 30) ---\n" );
-    count = 0;
-    for( const auto& [name, net] : m_netCache )
-    {
-        if( count++ >= 30 ) { sum += _( "... (truncated)\n" ); break; }
-        sum += wxString::Format( wxT( "%s: %d pins → " ), name,
-                                 static_cast<int>( net.pins.size() ) );
-        int pc = 0;
-        for( const auto& [ref, pins] : net.pinsByRef )
-        {
-            wxString dr = m_symbolCache.count( ref ) ? m_symbolCache.at( ref ).ref : ref;
-            for( const CachedPin& cp : pins )
-            {
-                if( pc++ >= 8 ) break;
-                sum += wxString::Format( wxT( "%s.%s " ), dr, cp.number );
-            }
-            if( pc >= 8 ) break;
-        }
-        sum += wxT( "\n" );
-    }
-    return sum;
-}
-
-
-void DIALOG_AI_SCHEMATIC_REVIEW::onSendClicked( wxCommandEvent& aEvent )
-{
-    wxUnusedVar( aEvent );
-    wxString input = m_inputBox->GetValue().Strip( wxString::both );
-    if( input.IsEmpty() ) return;
-
-    appendChat( _( "You" ), input );
-    m_inputBox->Clear();
-
-    if( !m_contextLoaded )
-    {
-        appendChat( _( "AI" ), _( "Load context first: click \"Load Schematic Context\"." ) );
-        return;
-    }
-
-    wxString cmd = input.BeforeFirst( ' ' ).Lower();
-    wxString args = input.AfterFirst( ' ' ); args.Trim( false );
-
-    // Built-in commands
-    if( cmd == wxT( "help" ) )                         { appendChat( _( "AI" ), handleHelp() ); }
-    else if( cmd == wxT( "summary" ) || cmd == wxT( "overview" ) )
-                                                       { appendChat( _( "AI" ), handleSummary() ); }
-    else if( cmd == wxT( "find" ) || cmd == wxT( "ref" ) || cmd == wxT( "symbol" ) )
-    {
-        if( args.IsEmpty() ) appendChat( _( "AI" ), _( "Usage: find <reference>" ) );
-        else                 appendChat( _( "AI" ), handleFind( args ) );
-    }
-    else if( cmd == wxT( "net" ) )
-    {
-        if( args.IsEmpty() ) appendChat( _( "AI" ), _( "Usage: net <name>" ) );
-        else                 appendChat( _( "AI" ), handleNet( args ) );
-    }
-    else if( cmd == wxT( "pin" ) )
-    {
-        wxString r = args.BeforeFirst( ' ' ), pn = args.AfterFirst( ' ' ); pn.Trim( false );
-        if( r.IsEmpty() || pn.IsEmpty() ) appendChat( _( "AI" ), _( "Usage: pin <ref> <number>" ) );
-        else                               appendChat( _( "AI" ), handlePin( r, pn ) );
-    }
-    else if( cmd == wxT( "json" ) )
-    {
-        appendChat( _( "JSON" ), buildContextJson() );
-    }
-    else if( cmd == wxT( "clear" ) )
-    {
-        m_chatDisplay->Clear();
-    }
-    else if( !m_llm.isConfigured() )
-    {
-        // Fallback: single-word → find, otherwise → no API key
-        if( !input.Contains( wxT( " " ) ) )
-            appendChat( _( "AI" ), handleFind( input ) );
-        else
-            appendChat( _( "AI" ), _( "LLM not configured. Click Settings to set API key, "
-                                     "or use built-in commands: help" ) );
-    }
-    else
-    {
-        // Send to LLM
-        appendChat( _( "AI" ), _( "Thinking..." ) );
-
-        wxString sysPrompt = _( "You are a PCB schematic analysis assistant." )
-                             + wxT( "\n\n" ) + buildContextSummary();
-        m_llm.setSystemPrompt( sysPrompt );
-
-        int sysTokens = AI_API_CLIENT::estimateTokens( sysPrompt );
-        m_llm.trimHistory( 6000, sysTokens );
-
-        wxString response = m_llm.callBlocking( input );
-        m_chatDisplay->Remove( m_chatDisplay->GetLastPosition()
-                               - _( "AI> Thinking...\n\n" ).Length(),
-                               m_chatDisplay->GetLastPosition() );
-
-        if( response.IsEmpty() )
-            appendChat( _( "AI" ), m_llm.lastError() );
-        else
-            appendChat( _( "AI" ), response );
-    }
-}
-
-
-void DIALOG_AI_SCHEMATIC_REVIEW::onInputEnter( wxCommandEvent& aEvent )
-{
-    onSendClicked( aEvent );
-}
-
-
-// ---- Built-in command handlers ----
-
-wxString DIALOG_AI_SCHEMATIC_REVIEW::handleHelp() const
-{
-    return _( "Commands: find <ref>, net <name>, pin <ref> <num>, summary, help, json, clear\n"
-              "Any other input is sent to LLM (if API key configured in Settings)." );
-}
-
-
-wxString DIALOG_AI_SCHEMATIC_REVIEW::handleSummary() const
-{
-    SCHEMATIC& sch = m_frame->Schematic();
-    int wires = 0;
-    for( const SCH_SHEET_PATH& sp : sch.Hierarchy() )
-        if( SCH_SCREEN* sc = sp.LastScreen() )
-            for( SCH_ITEM* item : sc->Items() )
-                if( item->Type() == SCH_LINE_T
-                    && static_cast<SCH_LINE*>( item )->GetLayer() == LAYER_WIRE )
-                    wires++;
-
-    return wxString::Format( _( "Sheets: %d, Symbols: %d, Nets: %d, Wires: %d" ),
-                             static_cast<int>( sch.Hierarchy().size() ),
-                             static_cast<int>( m_symbolCache.size() ),
-                             static_cast<int>( m_netCache.size() ), wires );
-}
-
-
-wxString DIALOG_AI_SCHEMATIC_REVIEW::handleFind( const wxString& aRef ) const
-{
-    auto it = m_symbolCache.find( aRef.Upper() );
-    if( it == m_symbolCache.end() )
-        return wxString::Format( _( "Symbol '%s' not found." ), aRef );
-
-    const CachedSymbol& s = it->second;
-    wxString r;
-    r.Printf( wxT( "%s: %s\n  FP: %s  Lib: %s  Sheet: %s  Pins: %d\n\n  Pins:" ),
-              s.ref, s.value, s.footprint.IsEmpty() ? _( "(none)" ) : s.footprint,
-              s.libId, s.sheet, static_cast<int>( s.pins.size() ) );
-    for( const CachedPin& p : s.pins )
-        r += wxString::Format( wxT( "\n    %-6s %-20s [%s] → %s" ),
-                               p.number, p.name, p.type, p.net );
-    return r;
-}
-
-
-wxString DIALOG_AI_SCHEMATIC_REVIEW::handleNet( const wxString& aNetName ) const
-{
-    auto it = m_netCache.find( aNetName );
-    if( it == m_netCache.end() )
-        return wxString::Format( _( "Net '%s' not found." ), aNetName );
-
-    const CachedNet& n = it->second;
-    wxString r;
-    r.Printf( _( "Net %s: %d pins" ), n.name, static_cast<int>( n.pins.size() ) );
-
-    int shown = 0;
-    for( const auto& [ref, pins] : n.pinsByRef )
-    {
-        wxString dr = m_symbolCache.count( ref ) ? m_symbolCache.at( ref ).ref : ref;
-        for( const CachedPin& p : pins )
-        {
-            if( shown++ >= 20 ) break;
-            r += wxString::Format( wxT( "\n    %s.%-4s %-16s [%s]" ),
-                                   dr, p.number, p.name, p.type );
-        }
-        if( shown >= 20 ) break;
-    }
-    if( shown < static_cast<int>( n.pins.size() ) )
-        r += wxString::Format( wxT( "\n    ... (%d more)" ),
-                               static_cast<int>( n.pins.size() ) - shown );
-    return r;
-}
-
-
-wxString DIALOG_AI_SCHEMATIC_REVIEW::handlePin( const wxString& aRef, const wxString& aPinNum ) const
-{
-    auto it = m_symbolCache.find( aRef.Upper() );
-    if( it == m_symbolCache.end() )
-        return wxString::Format( _( "Symbol '%s' not found." ), aRef );
-
-    for( const CachedPin& p : it->second.pins )
-        if( p.number == aPinNum )
-            return wxString::Format( wxT( "%s Pin %s: Name=%s, Type=%s, Net=%s" ),
-                                     it->second.ref, p.number, p.name, p.type, p.net );
-
-    return wxString::Format( _( "Pin %s not found on %s." ), aPinNum, it->second.ref );
-}
-
-
-wxString DIALOG_AI_SCHEMATIC_REVIEW::buildContextJson() const
-{
-    SCHEMATIC& sch = m_frame->Schematic();
     nlohmann::json j;
-    j["type"] = "schematic_context";
+    nlohmann::json unconn = nlohmann::json::array();
+    nlohmann::json pnets  = nlohmann::json::array();
 
-    SCH_SHEET_LIST sheetList = sch.Hierarchy();
-    j["schematic"]["sheet_count"] = static_cast<int>( sheetList.size() );
-    j["schematic"]["symbol_count"] = static_cast<int>( m_symbolCache.size() );
-    j["schematic"]["net_count"] = static_cast<int>( m_netCache.size() );
+    std::map<wxString, int> loads;
+    int tp = 0, pp = 0, sp = 0, np = 0;
 
-    j["schematic"]["title"]  = sch.RootScreen()->GetTitleBlock().GetTitle().ToStdString();
-    j["schematic"]["date"]   = sch.RootScreen()->GetTitleBlock().GetDate().ToStdString();
-    j["schematic"]["revision"] = sch.RootScreen()->GetTitleBlock().GetRevision().ToStdString();
-
-    nlohmann::json symArr = nlohmann::json::array();
-    for( const auto& [key, s] : m_symbolCache )
+    for( auto& sh : aSch->Hierarchy() )
     {
-        nlohmann::json so;
-        so["ref"] = s.ref.ToStdString(); so["value"] = s.value.ToStdString();
-        so["footprint"] = s.footprint.ToStdString(); so["lib_id"] = s.libId.ToStdString();
-        so["sheet"] = s.sheet.ToStdString(); so["unit_count"] = s.unitCount;
-        nlohmann::json pa = nlohmann::json::array();
-        for( const CachedPin& cp : s.pins )
-        {
-            nlohmann::json po;
-            po["number"] = cp.number.ToStdString(); po["name"] = cp.name.ToStdString();
-            po["type"] = cp.type.ToStdString(); po["net"] = cp.net.ToStdString();
-            pa.push_back( po );
-        }
-        so["pins"] = pa; so["pin_count"] = static_cast<int>( s.pins.size() );
-        symArr.push_back( so );
-    }
-    j["symbols"] = symArr;
+        SCH_SCREEN* sc = sh.LastScreen();
+        if( !sc )
+            continue;
 
-    nlohmann::json netArr = nlohmann::json::array();
-    for( const auto& [name, net] : m_netCache )
-    {
-        nlohmann::json no;
-        no["name"] = name.ToStdString(); no["pin_count"] = static_cast<int>( net.pins.size() );
-        nlohmann::json ca = nlohmann::json::array();
-        for( const auto& [refKey, pins] : net.pinsByRef )
+        for( auto* item : sc->Items() )
         {
-            wxString dr = m_symbolCache.count( refKey ) ? m_symbolCache.at( refKey ).ref : refKey;
-            for( const CachedPin& cp : pins )
+            if( item->Type() != SCH_SYMBOL_T )
+                continue;
+
+            auto* sym = static_cast<SCH_SYMBOL*>( item );
+            wxString ref = sym->GetField( FIELD_T::REFERENCE )->GetText();
+
+            for( auto* pin : sym->GetPins( &sh ) )
             {
-                nlohmann::json co;
-                co["ref"] = dr.ToStdString(); co["pin"] = cp.number.ToStdString();
-                co["pin_name"] = cp.name.ToStdString(); co["pin_type"] = cp.type.ToStdString();
-                ca.push_back( co );
-            }
-        }
-        no["connections"] = ca; netArr.push_back( no );
-    }
-    j["nets"] = netArr;
+                tp++;
+                wxString net = pin->GetDefaultNetName( sh );
+                bool isPwr = pin->GetElectricalTypeName().Lower()
+                             .Contains( wxT( "power" ) );
 
-    // Global labels + ERC
-    nlohmann::json glArr = nlohmann::json::array();
-    int ercErr = 0, ercWarn = 0, ercExc = 0;
-    for( const SCH_SHEET_PATH& sp : sheetList )
-    {
-        SCH_SCREEN* sc = sp.LastScreen(); if( !sc ) continue;
-        for( SCH_ITEM* item : sc->Items() )
-        {
-            if( item->Type() == SCH_GLOBAL_LABEL_T )
-                glArr.push_back( static_cast<SCH_GLOBALLABEL*>( item )->GetText().ToStdString() );
-            else if( item->Type() == SCH_MARKER_T )
-            {
-                SCH_MARKER* m = static_cast<SCH_MARKER*>( item );
-                if( m->IsTreatedAsExcluded() ) ercExc++;
-                else if( m->GetSeverity() == RPT_SEVERITY_ERROR ) ercErr++;
-                else if( m->GetSeverity() == RPT_SEVERITY_WARNING ) ercWarn++;
+                if( isPwr ) pp++;
+                else if( pin->GetElectricalTypeName().Lower()
+                         .Contains( wxT( "not connected" ) ) ) np++;
+                else sp++;
+
+                loads[net]++;
             }
         }
     }
-    j["global_labels"] = glArr;
-    j["erc_summary"]["errors"] = ercErr; j["erc_summary"]["warnings"] = ercWarn;
-    j["erc_summary"]["exclusions"] = ercExc;
-    j["erc_summary"]["total"] = ercErr + ercWarn + ercExc;
 
-    return wxString::FromUTF8( j.dump( 2 ) );
+    std::vector<std::pair<wxString, int>> sortedNets( loads.begin(), loads.end() );
+    std::sort( sortedNets.begin(), sortedNets.end(),
+               []( auto& a, auto& b ) { return a.second > b.second; } );
+
+    int count = 0;
+    for( auto& [n, c] : sortedNets )
+    {
+        if( count++ >= 20 ) break;
+        nlohmann::json pn;
+        pn["name"] = n.ToStdString();
+        pn["load"] = c;
+        pnets.push_back( pn );
+    }
+
+    j["total"]       = tp;
+    j["power"]       = pp;
+    j["signal"]      = sp;
+    j["nc"]          = np;
+    j["unconnected"] = unconn;
+    j["power_nets"]  = pnets;
+
+    return j;
 }

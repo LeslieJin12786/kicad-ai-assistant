@@ -36,6 +36,8 @@ set( PCBNEW_DIALOGS
     dialogs/dialog_barcode_properties_base.cpp
     dialogs/dialog_board_setup.cpp
     dialogs/dialog_ai_layout_analysis.cpp
+    dialogs/panel_ai_sidebar.cpp
+    ai/pcb_geometry_analyzer.cpp
     dialogs/dialog_board_statistics.cpp
     dialogs/dialog_board_statistics_base.cpp
     dialogs/dialog_board_reannotate.cpp

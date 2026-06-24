@@ -18,6 +18,8 @@
 #include <vector>
 #include <wx/string.h>
 
+/// Append a diagnostic line to %APPDATA%/kicad/ai_debug.log
+void aiLog( const wxString& aMsg );
 
 /// A single chat message
 struct AI_MESSAGE
@@ -27,7 +29,15 @@ struct AI_MESSAGE
 };
 
 
-/// OpenAI-compatible Chat Completions API client with history and streaming
+/// API format: auto-detected from endpoint URL
+enum class AI_API_FORMAT
+{
+    OPENAI,     // OpenAI Chat Completions: /v1/chat/completions
+    ANTHROPIC   // Anthropic Messages: /v1/messages
+};
+
+
+/// Chat Completions API client supporting both OpenAI and Anthropic formats
 class AI_API_CLIENT
 {
 public:
@@ -68,12 +78,21 @@ public:
     /// Last error message
     const wxString& lastError() const { return m_lastError; }
 
+    /// Detected API format based on endpoint URL
+    AI_API_FORMAT apiFormat() const;
+
 private:
     wxString buildRequestBody( const wxString& aUserMessage, bool aStream ) const;
 
-    AI_SETTINGS           m_settings;
+    /// Parse an Anthropic JSON response, extract assistant text
+    wxString parseAnthropicResponse( const std::string& aRawJson ) const;
+
+    /// Parse an OpenAI JSON response, extract assistant text
+    wxString parseOpenAIResponse( const std::string& aRawJson ) const;
+
+    AI_SETTINGS             m_settings;
     std::vector<AI_MESSAGE> m_history;   // includes system prompt as first msg if set
-    wxString              m_lastError;
+    wxString                m_lastError;
 };
 
 #endif // AI_API_CLIENT_H

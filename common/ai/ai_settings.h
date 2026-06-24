@@ -14,6 +14,8 @@
 
 #include <wx/string.h>
 
+class wxWindow;
+
 /// Shared AI API settings (endpoint, model, key)
 struct AI_SETTINGS
 {

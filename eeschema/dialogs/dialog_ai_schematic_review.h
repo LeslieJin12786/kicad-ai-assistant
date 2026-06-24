@@ -1,41 +1,26 @@
 /*
- * This program source code file is part of KiCad, a free EDA CAD application.
- *
- * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
- *
- * This program is free software; you can redistribute it and/or
- * modify it under the terms of the GNU General Public License
- * as published by the Free Software Foundation; either version 2
- * of the License, or (at your option) any later version.
+ * KiCad AI 原理图智能助手 — 现代化对话式 UI
+ * 复用 AI_CHAT_PANEL 共享组件，保留原理图命令系统
  */
+#pragma once
 
-#ifndef DIALOG_AI_SCHEMATIC_REVIEW_H
-#define DIALOG_AI_SCHEMATIC_REVIEW_H
-
-#include <ai/ai_api_client.h>
-#include <ai/ai_settings.h>
+#include <ai/ai_knowledge_base.h>
+#include <ai/ai_review_templates.h>
 #include <dialog_shim.h>
+#include <nlohmann/json.hpp>
 #include <map>
 #include <vector>
-
-#include <wx/event.h>
 #include <wx/string.h>
 
+class AI_CHAT_PANEL;
 class SCH_EDIT_FRAME;
-class SCH_PIN;
-class SCH_SYMBOL;
-class SCH_SHEET_PATH;
-class wxButton;
-class wxTextCtrl;
+class wxStaticText;
 
-
-/// Cached pin data
 struct CachedPin
 {
     wxString number, name, type, net;
 };
 
-/// Cached symbol data
 struct CachedSymbol
 {
     wxString ref, value, footprint, libId, sheet;
@@ -43,7 +28,6 @@ struct CachedSymbol
     std::vector<CachedPin> pins;
 };
 
-/// Cached net data
 struct CachedNet
 {
     wxString name;
@@ -59,37 +43,33 @@ public:
     ~DIALOG_AI_SCHEMATIC_REVIEW();
 
 private:
-    void onLoadClicked( wxCommandEvent& aEvent );
-    void onSendClicked( wxCommandEvent& aEvent );
-    void onInputEnter( wxCommandEvent& aEvent );
-    void onSettingsClicked( wxCommandEvent& aEvent );
-    void onClearHistoryClicked( wxCommandEvent& aEvent );
+    void onTemplates( wxCommandEvent& );
+    void onKnowledge( wxCommandEvent& );
+    void onSettings( wxCommandEvent& );
+    void onClear( wxCommandEvent& );
 
-    void rebuildContextCache();
-    void appendChat( const wxString& aRole, const wxString& aMessage );
+    bool preprocessInput( const wxString& aInput );
+    wxString buildContext() const;
+    wxString systemPrompt() const;
+    void updateStats();
+    void rebuildCache();
 
-    wxString handleHelp() const;
-    wxString handleSummary() const;
-    wxString handleFind( const wxString& aRef ) const;
-    wxString handleNet(  const wxString& aNetName ) const;
-    wxString handlePin(  const wxString& aRef, const wxString& aPinNum ) const;
+    static nlohmann::json sch_extractExtensions( SCHEMATIC* aSch );
 
-    wxString buildContextSummary() const;
-    wxString buildContextJson() const;
+    wxString cmdHelp() const;
+    wxString cmdSummary() const;
+    wxString cmdFind( const wxString& aRef ) const;
+    wxString cmdNet( const wxString& aName ) const;
+    wxString cmdPin( const wxString& aRef, const wxString& aNum ) const;
 
-    // In-memory caches
-    std::map<wxString, CachedSymbol> m_symbolCache;
-    std::map<wxString, CachedNet>    m_netCache;
+    std::map<wxString, CachedSymbol> m_sym;
+    std::map<wxString, CachedNet>    m_net;
 
-    AI_SETTINGS m_settings;
-    AI_API_CLIENT m_llm;
-
-    wxTextCtrl*     m_chatDisplay;
-    wxTextCtrl*     m_inputBox;
-    wxButton*       m_loadBtn;
-    wxButton*       m_sendBtn;
-    SCH_EDIT_FRAME* m_frame;
-    bool            m_contextLoaded;
+    AI_CHAT_PANEL*    m_chatPanel;
+    wxStaticText*     m_statsLabel;
+    SCH_EDIT_FRAME*   m_frame;
+    AI_KNOWLEDGE_BASE m_kb;
+    wxArrayString     m_activeTemplates;
+    nlohmann::json    m_extJson;
+    bool              m_loaded;
 };
-
-#endif

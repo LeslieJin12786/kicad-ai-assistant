@@ -1,17 +1,8 @@
 #pragma once
-
+#include <ai/ai_chat_webview.h>
 #include <wx/dialog.h>
-#include <wx/textctrl.h>
-
 class DIALOG_AI_ASSISTANT : public wxDialog
 {
-public:
-    DIALOG_AI_ASSISTANT( wxWindow* parent, const wxString& aProjectInfo );
-
-private:
-    void OnSend( wxCommandEvent& event );
-    void OnInputEnter( wxCommandEvent& event );
-
-    wxTextCtrl* m_chatDisplay;
-    wxTextCtrl* m_inputBox;
+public: DIALOG_AI_ASSISTANT( wxWindow* parent, const wxString& info );
+private: AI_CHAT_WEBVIEW* m_chat;
 };

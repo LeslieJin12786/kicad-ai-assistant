@@ -1033,5 +1033,6 @@ void KICAD_MANAGER_CONTROL::setTransitions()
     Go( &KICAD_MANAGER_CONTROL::Execute,            KICAD_MANAGER_ACTIONS::editOtherPCB.MakeEvent() );
 
     Go( &KICAD_MANAGER_CONTROL::ShowPluginManager,  KICAD_MANAGER_ACTIONS::showPluginManager.MakeEvent() );
-    Go( &KICAD_MANAGER_CONTROL::ShowAiAssistant,    KICAD_MANAGER_ACTIONS::showAiAssistant.MakeEvent() );
+    // AI Assistant disabled
+    // Go( &KICAD_MANAGER_CONTROL::ShowAiAssistant,    KICAD_MANAGER_ACTIONS::showAiAssistant.MakeEvent() );
 }
