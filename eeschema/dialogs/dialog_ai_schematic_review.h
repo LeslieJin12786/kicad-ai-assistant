@@ -44,6 +44,7 @@ public:
 
 private:
     void onTemplates( wxCommandEvent& );
+    void onRules( wxCommandEvent& );
     void onKnowledge( wxCommandEvent& );
     void onSettings( wxCommandEvent& );
     void onClear( wxCommandEvent& );

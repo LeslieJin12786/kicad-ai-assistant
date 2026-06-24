@@ -5,6 +5,7 @@
 #include "dialog_ai_schematic_review.h"
 
 #include <ai/ai_chat_panel.h>
+#include <ai/ai_review_rules.h>
 #include <ai/ai_settings.h>
 #include <erc/erc_settings.h>
 #include <marker_base.h>
@@ -62,6 +63,8 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     };
 
     row1->Add( makeBtn( _( "评审模板" ), &DIALOG_AI_SCHEMATIC_REVIEW::onTemplates ),
+               0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
+    row1->Add( makeBtn( _( "评审规则" ), &DIALOG_AI_SCHEMATIC_REVIEW::onRules ),
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
     row1->Add( makeBtn( _( "知识库" ), &DIALOG_AI_SCHEMATIC_REVIEW::onKnowledge ),
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
@@ -163,6 +166,44 @@ void DIALOG_AI_SCHEMATIC_REVIEW::onTemplates( wxCommandEvent& )
     for( const auto& n : m_activeTemplates )
         msg += wxT( "  • " ) + n + wxT( "\n" );
     m_chatPanel->appendMsg( wxT( "AI" ), msg );
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::onRules( wxCommandEvent& )
+{
+    // Simple text editor dialog
+    wxDialog dlg( this, wxID_ANY, _( "评审规则编辑" ), wxDefaultPosition,
+                  wxSize( 560, 420 ), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER );
+
+    auto* s = new wxBoxSizer( wxVERTICAL );
+
+    auto* hint = new wxStaticText( &dlg, wxID_ANY,
+        _( "写下项目参数和评审提醒，AI 评审时会参考。# 开头为注释行。" ) );
+    hint->Wrap( 520 );
+    s->Add( hint, 0, wxALL, 10 );
+
+    auto* text = new wxTextCtrl( &dlg, wxID_ANY, ai_review_rules_load(),
+            wxDefaultPosition, wxDefaultSize,
+            wxTE_MULTILINE | wxTE_DONTWRAP );
+    text->SetFont( wxFont( 10, wxFONTFAMILY_MODERN, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
+    s->Add( text, 1, wxEXPAND | wxLEFT | wxRIGHT, 10 );
+
+    auto* bs = new wxBoxSizer( wxHORIZONTAL );
+    bs->AddStretchSpacer();
+    auto* cancel = new wxButton( &dlg, wxID_CANCEL, _( "取消" ) );
+    bs->Add( cancel, 0, wxRIGHT, 8 );
+    auto* ok = new wxButton( &dlg, wxID_OK, _( "保存" ) );
+    bs->Add( ok, 0 );
+    s->Add( bs, 0, wxEXPAND | wxALL, 10 );
+
+    dlg.SetSizer( s );
+    dlg.Layout();
+
+    if( dlg.ShowModal() == wxID_OK )
+    {
+        ai_review_rules_save( text->GetValue() );
+        m_chatPanel->appendMsg( wxT( "AI" ), _( "评审规则已保存。" ) );
+    }
 }
 
 
@@ -292,6 +333,9 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt() const
                 "请基于以下原理图数据，重点评审：1)功率拓扑合理性 2)关键器件选型 3)驱动电路设计 4)保护电路完整性。"
                 "回答要专业、准确、简洁。注意：本文件可能只是整个项目的一个子板，未连接引脚可能是与其他板的接口，无需关注。\n\n" );
     }
+
+    // 评审规则（用户自定义提醒）
+    p += ai_review_rules_for_prompt();
 
     if( !m_kb.isEmpty() )
     {
