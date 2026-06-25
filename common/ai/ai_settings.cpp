@@ -71,33 +71,53 @@ void ai_settings_save( const AI_SETTINGS& aSettings )
 
 bool ai_settings_show_dialog( wxWindow* aParent, AI_SETTINGS& aSettings )
 {
-    wxDialog dlg( aParent, wxID_ANY, _( "AI API Settings" ), wxDefaultPosition, wxSize( 480, 230 ) );
+    wxDialog dlg( aParent, wxID_ANY, _( "AI API 设置" ), wxDefaultPosition, wxSize( 520, 380 ) );
     wxBoxSizer* sz = new wxBoxSizer( wxVERTICAL );
 
-    wxFlexGridSizer* grid = new wxFlexGridSizer( 2, 5, 10 );
-    grid->AddGrowableCol( 1 );
+    // Title
+    auto* title = new wxStaticText( &dlg, wxID_ANY, _( "配置 AI 大模型接口" ) );
+    title->SetFont( title->GetFont().Bold().Scaled(1.1) );
+    sz->Add( title, 0, wxALL, 12 );
 
-    grid->Add( new wxStaticText( &dlg, wxID_ANY, _( "API Endpoint:" ) ), 0, wxALIGN_CENTER_VERTICAL );
+    // Endpoint
+    sz->Add( new wxStaticText( &dlg, wxID_ANY, _( "API Endpoint（接口地址）:" ) ), 0, wxLEFT|wxRIGHT, 12 );
     wxTextCtrl* epCtrl = new wxTextCtrl( &dlg, wxID_ANY, aSettings.endpoint );
-    grid->Add( epCtrl, 1, wxEXPAND );
+    epCtrl->SetHint( wxT("https://api.openai.com/v1/chat/completions") );
+    sz->Add( epCtrl, 0, wxEXPAND|wxLEFT|wxRIGHT|wxTOP, 12 );
 
-    grid->Add( new wxStaticText( &dlg, wxID_ANY, _( "Model:" ) ), 0, wxALIGN_CENTER_VERTICAL );
+    auto* epHint = new wxStaticText( &dlg, wxID_ANY,
+        _( "常见格式：\n"
+           "  OpenAI:    https://api.openai.com/v1/chat/completions\n"
+           "  DeepSeek:  https://api.deepseek.com/v1/chat/completions\n"
+           "  通义千问:   https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions\n"
+           "  本地部署:   http://localhost:8080/v1/chat/completions" ) );
+    epHint->SetForegroundColour( wxColour( 100, 100, 100 ) );
+    epHint->SetFont( wxFont( 8, wxFONTFAMILY_MODERN, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
+    sz->Add( epHint, 0, wxLEFT|wxRIGHT|wxTOP, 12 );
+
+    // Model
+    sz->Add( new wxStaticText( &dlg, wxID_ANY, _( "Model（模型名称）:" ) ), 0, wxLEFT|wxRIGHT|wxTOP, 12 );
     wxTextCtrl* mdCtrl = new wxTextCtrl( &dlg, wxID_ANY, aSettings.model );
-    grid->Add( mdCtrl, 1, wxEXPAND );
+    mdCtrl->SetHint( wxT("gpt-4o / deepseek-chat / qwen-plus") );
+    sz->Add( mdCtrl, 0, wxEXPAND|wxLEFT|wxRIGHT|wxTOP, 6 );
 
-    grid->Add( new wxStaticText( &dlg, wxID_ANY, _( "API Key:" ) ), 0, wxALIGN_CENTER_VERTICAL );
+    // API Key
+    sz->Add( new wxStaticText( &dlg, wxID_ANY, _( "API Key（密钥）:" ) ), 0, wxLEFT|wxRIGHT|wxTOP, 12 );
     wxTextCtrl* keyCtrl = new wxTextCtrl( &dlg, wxID_ANY, aSettings.apiKey,
                                           wxDefaultPosition, wxDefaultSize, wxTE_PASSWORD );
-    grid->Add( keyCtrl, 1, wxEXPAND );
+    keyCtrl->SetHint( wxT("sk-...") );
+    sz->Add( keyCtrl, 0, wxEXPAND|wxLEFT|wxRIGHT|wxTOP, 6 );
 
-    sz->Add( grid, 0, wxEXPAND | wxALL, 10 );
-
+    // Buttons
     wxBoxSizer* btnSz = new wxBoxSizer( wxHORIZONTAL );
-    btnSz->Add( new wxButton( &dlg, wxID_OK, _( "Save" ) ), 0, wxRIGHT, 10 );
-    btnSz->Add( new wxButton( &dlg, wxID_CANCEL, _( "Cancel" ) ), 0 );
-    sz->Add( btnSz, 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 10 );
+    btnSz->AddStretchSpacer();
+    btnSz->Add( new wxButton( &dlg, wxID_CANCEL, _( "取消" ) ), 0, wxRIGHT, 8 );
+    btnSz->Add( new wxButton( &dlg, wxID_OK, _( "保存" ) ), 0 );
+    sz->Add( btnSz, 0, wxEXPAND|wxALL, 12 );
 
     dlg.SetSizer( sz );
+    dlg.Layout();
+
     if( dlg.ShowModal() == wxID_OK )
     {
         aSettings.endpoint = epCtrl->GetValue().Strip();
