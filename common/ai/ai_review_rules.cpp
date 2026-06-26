@@ -82,8 +82,8 @@ wxString ai_review_rules_for_prompt()
         return wxEmptyString;
 
     wxString p;
-    p += wxT( "## 项目参数与评审提醒\n" );
-    p += wxT( "以下是用户设定的项目参数和评审要点，请在分析时作为参考：\n\n" );
+    p += wxT( "## 项目背景知识\n" );
+    p += wxT( "以下是用户积累的项目参数和经验，请在回答时作为参考背景，但不要强制套用：\n\n" );
     p += rules;
     p += wxT( "\n" );
     return p;

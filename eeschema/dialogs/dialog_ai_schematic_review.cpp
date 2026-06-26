@@ -316,9 +316,14 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt() const
 {
     wxString p;
 
+    p += _( "你是一位资深逆变器硬件工程师，精通功率电子拓扑设计、"
+            "MOSFET/IGBT驱动电路、磁性元件设计、EMC和热设计。"
+            "你可以回答关于原理图的任何问题，包括器件查询、网络分析、拓扑评审、器件选型等。"
+            "回答要专业、准确、简洁。\n\n" );
+
     if( !m_activeTemplates.IsEmpty() )
     {
-        p += _( "你是一位资深硬件工程师，请按照以下评审标准进行分析：\n\n" );
+        p += _( "当前已加载评审模板，请按以下标准评审：\n\n" );
         for( const auto& tn : m_activeTemplates )
         {
             auto pr = find_template_prompt( tn );
@@ -326,15 +331,8 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt() const
                 p += pr + wxT( "\n\n---\n\n" );
         }
     }
-    else
-    {
-        p += _( "你是一位资深逆变器硬件工程师，精通功率电子拓扑设计、"
-                "MOSFET/IGBT驱动电路、磁性元件设计、EMC和热设计。"
-                "请基于以下原理图数据，重点评审：1)功率拓扑合理性 2)关键器件选型 3)驱动电路设计 4)保护电路完整性。"
-                "回答要专业、准确、简洁。注意：本文件可能只是整个项目的一个子板，未连接引脚可能是与其他板的接口，无需关注。\n\n" );
-    }
 
-    // 评审规则（用户自定义提醒）
+    // 评审规则作为背景知识
     p += ai_review_rules_for_prompt();
 
     if( !m_kb.isEmpty() )

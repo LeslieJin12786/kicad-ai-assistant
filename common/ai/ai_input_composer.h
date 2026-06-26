@@ -43,6 +43,9 @@ wxDECLARE_EVENT( AI_INPUT_SEND, wxCommandEvent );
 wxDECLARE_EVENT( AI_INPUT_INTERRUPT, wxCommandEvent );
 wxDECLARE_EVENT( AI_INPUT_MODEL_CHANGED, wxCommandEvent );
 
+// 自定义事件 ID
+const int AI_ID_PASTE = wxID_HIGHEST + 1001;
+
 // ===== 附件卡片组件 =====
 class AI_ATTACHMENT_CARD : public wxPanel
 {
@@ -68,7 +71,7 @@ private:
 };
 
 // ===== 附件待发送区 =====
-class AI_ATTACHMENT_AREA : public wxScrolledWindow
+class AI_ATTACHMENT_AREA : public wxPanel
 {
 public:
     AI_ATTACHMENT_AREA( wxWindow* aParent );
@@ -162,6 +165,7 @@ private:
     void onTextChanged( wxCommandEvent& );
     void onTextEnter( wxCommandEvent& );
     bool onPasteHook();
+    void onPasteAccel( wxCommandEvent& );  // Ctrl+V 加速器处理
     void adjustInputHeight();
 
     // === UI 子组件 ===
