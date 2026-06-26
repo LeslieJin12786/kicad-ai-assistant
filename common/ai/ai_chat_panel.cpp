@@ -5,17 +5,139 @@
 #include <kicad_curl/kicad_curl_easy.h>
 #include <nlohmann/json.hpp>
 #include <wx/button.h>
+#include <wx/dcbuffer.h>
 #include <wx/filedlg.h>
 #include <wx/font.h>
 #include <wx/gdicmn.h>
 #include <wx/richtext/richtextctrl.h>
+#include <wx/scrolwin.h>
 #include <wx/settings.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
+#include <wx/tokenzr.h>
 #include <algorithm>
+#include <vector>
 
 wxDEFINE_EVENT( AI_CHAT_DONE, wxThreadEvent );
+
+// ===== Markdown 渲染支持 =====
+enum class MDType
+{
+    H1, H2, H3,
+    BULLET, NUMBER,
+    PARAGRAPH,
+    BLANK
+};
+
+struct MDSpan
+{
+    wxString text;
+    bool     bold;
+};
+
+struct MDElement
+{
+    MDType              type = MDType::PARAGRAPH;
+    wxString            text;
+    std::vector<MDSpan> spans;
+    int                 num = 0;
+};
+
+static std::vector<MDSpan> parseBoldSpans( const wxString& s )
+{
+    std::vector<MDSpan> result;
+    wxString cur;
+    bool     inBold = false;
+    int      i = 0;
+
+    while( i < (int)s.length() )
+    {
+        if( i + 1 < (int)s.length() && s[i] == '*' && s[i+1] == '*' )
+        {
+            if( !cur.IsEmpty() )
+            {
+                MDSpan sp; sp.text = cur; sp.bold = inBold;
+                result.push_back( sp );
+                cur.Clear();
+            }
+            inBold = !inBold;
+            i += 2;
+        }
+        else
+        {
+            cur += s[i];
+            i++;
+        }
+    }
+
+    if( !cur.IsEmpty() )
+    {
+        MDSpan sp; sp.text = cur; sp.bold = inBold;
+        result.push_back( sp );
+    }
+
+    return result;
+}
+
+static bool mdStartsWith( const wxString& s, const wxString& pfx )
+{
+    return s.length() >= pfx.length() && s.Left( pfx.length() ) == pfx;
+}
+
+static std::vector<MDElement> parseMarkdown( const wxString& input )
+{
+    std::vector<MDElement> elements;
+
+    wxString remaining = input;
+    wxArrayString blocks;
+    while( !remaining.IsEmpty() )
+    {
+        int pos = remaining.Find( wxT( "\n\n" ) );
+        if( pos == wxNOT_FOUND ) { blocks.Add( remaining ); break; }
+        blocks.Add( remaining.Left( pos ) );
+        remaining = remaining.Mid( pos + 2 );
+    }
+
+    for( const wxString& block : blocks )
+    {
+        if( block.IsEmpty() || block.Strip(wxString::both).IsEmpty() )
+        {
+            MDElement el; el.type = MDType::BLANK;
+            elements.push_back( el );
+            continue;
+        }
+
+        wxStringTokenizer tnz( block, wxT( "\n" ) );
+        while( tnz.HasMoreTokens() )
+        {
+            wxString line = tnz.GetNextToken();
+            MDElement el;
+            wxString rest = line;
+
+            if( mdStartsWith( rest, wxT( "### " ) ) ) { el.type = MDType::H3; el.text = rest.Mid(4); }
+            else if( mdStartsWith( rest, wxT( "## " ) ) ) { el.type = MDType::H2; el.text = rest.Mid(3); }
+            else if( mdStartsWith( rest, wxT( "# " ) ) ) { el.type = MDType::H1; el.text = rest.Mid(2); }
+            else if( mdStartsWith( rest, wxT( "- " ) ) || mdStartsWith( rest, wxT( "* " ) ) )
+            { el.type = MDType::BULLET; el.text = rest.Mid(2); }
+            else
+            {
+                int i = 0, num = 0;
+                while( i < (int)rest.length() && rest[i] >= '0' && rest[i] <= '9' )
+                { num = num * 10 + (rest[i] - '0'); i++; }
+                if( num > 0 && i < (int)rest.length() && rest[i] == '.'
+                    && i + 1 < (int)rest.length() && rest[i+1] == ' ' )
+                { el.type = MDType::NUMBER; el.text = rest.Mid(i+2); el.num = num; }
+                else { el.type = MDType::PARAGRAPH; el.text = rest; }
+            }
+
+            el.spans = parseBoldSpans( el.text );
+            elements.push_back( el );
+        }
+    }
+
+    return elements;
+}
 
 // ===== 配色方案 (亮色主题) =====
 static const wxColour C_BG( 255, 255, 255 );         // 白色背景
@@ -29,6 +151,193 @@ static const wxColour C_BORDER( 200, 200, 200 );       // 边框
 static const wxColour C_ACCENT( 66, 133, 244 );        // 强调色 (蓝)
 static const wxColour C_BUTTON( 230, 230, 230 );       // 按钮
 static const wxColour C_BUTTON_HOVER( 210, 210, 210 );
+
+// Forward declaration
+class AI_CHAT_BUBBLE;
+
+// ===== 辅助结构：存储聊天区状态（挂在 wxPanel 上用 ClientData）=====
+struct ChatViewData
+{
+    wxScrolledWindow* view = nullptr;
+    wxBoxSizer*       sizer = nullptr;
+    AI_CHAT_BUBBLE*   lastBubble = nullptr;
+};
+
+// ===== 内部类：单个消息气泡 =====
+class AI_CHAT_BUBBLE : public wxPanel
+{
+public:
+    AI_CHAT_BUBBLE( wxWindow* aParent, const wxString& aRole, const wxString& aMsg )
+        : wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxFULL_REPAINT_ON_RESIZE ),
+          m_role( aRole ), m_msg( aMsg )
+    {
+        SetBackgroundStyle( wxBG_STYLE_PAINT );
+        Bind( wxEVT_PAINT, &AI_CHAT_BUBBLE::OnPaint, this );
+        Bind( wxEVT_SIZE, &AI_CHAT_BUBBLE::OnSize, this );
+
+        m_isUser = ( aRole == wxT( "You" ) );
+        m_time = wxDateTime::Now().Format( wxT( "%H:%M" ) );
+        SetMinSize( wxSize( -1, 80 ) );
+    }
+
+    void SetMessage( const wxString& aMsg )
+    {
+        m_msg = aMsg;
+        RecalcHeight();
+        Refresh();
+        if( GetParent() && GetParent()->GetSizer() )
+            GetParent()->GetSizer()->Layout();
+    }
+
+    wxString GetMessage() const { return m_msg; }
+    wxString GetRole() const { return m_role; }
+
+private:
+    wxFont GetFont( int sz, bool bold = false )
+    {
+        return wxFont( sz, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
+                       bold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL );
+    }
+
+    int LineH( MDType t ) { return t==MDType::H1?18: t==MDType::H2?16: t==MDType::H3?14: 14; }
+    int FontSz( MDType t ) { return t==MDType::H1?14: t==MDType::H2?13: t==MDType::H3?12: 10; }
+    bool IsHead( MDType t ) { return t==MDType::H1||t==MDType::H2||t==MDType::H3; }
+    int TopPad( MDType t ) { return IsHead(t)?12: 2; }
+
+    int MaxW() const
+    {
+        int w = GetClientSize().x;
+        return w<=0?300: wxMin(w-20-40, (int)(w*0.80));
+    }
+
+    static wxArrayString Wrap( wxDC& dc, const wxString& txt, int maxW )
+    {
+        wxArrayString r;
+        if( txt.IsEmpty() ) { r.Add(wxEmptyString); return r; }
+        int pos = 0;
+        while( pos < (int)txt.length() )
+        {
+            int nl = txt.find('\n',pos);
+            wxString ln;
+            if( nl==wxNOT_FOUND ) { ln=txt.Mid(pos); pos=(int)txt.length(); }
+            else { ln=txt.Mid(pos,nl-pos); pos=nl+1; }
+            while( !ln.IsEmpty() )
+            {
+                int lo=1, hi=(int)ln.length(), best=1;
+                while( lo<=hi )
+                {
+                    int mid=(lo+hi)/2, tw,th;
+                    dc.GetTextExtent(ln.Left(mid),&tw,&th);
+                    if( tw<=maxW ) { best=mid; lo=mid+1; } else { hi=mid-1; }
+                }
+                r.Add(ln.Left(best));
+                ln = ln.Mid(best);
+            }
+        }
+        if( r.IsEmpty() ) r.Add(wxEmptyString);
+        return r;
+    }
+
+    void RecalcHeight()
+    {
+        wxClientDC dc(this);
+        auto els = parseMarkdown(m_msg);
+        int maxW = MaxW(), pad=10, h=0;
+        for( auto& el: els )
+        {
+            h += TopPad(el.type);
+            if( el.type==MDType::BLANK ) { h+=6; continue; }
+            dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
+            auto lines = Wrap(dc,el.text,maxW-pad*2);
+            h += (int)lines.GetCount() * LineH(el.type);
+        }
+        int av=28, bh = wxMax(h+pad*2, av+8);
+        SetMinSize(wxSize(-1, 8+bh+14+6));
+    }
+
+    void OnSize( wxSizeEvent& ) { RecalcHeight(); }
+
+    void OnPaint( wxPaintEvent& )
+    {
+        wxAutoBufferedPaintDC dc(this);
+        dc.Clear();
+        int w = GetClientSize().x, av=28, mar=10, pad=10;
+        int maxW = MaxW();
+        wxColour bg = m_isUser?C_USER_BUBBLE:C_AI_BUBBLE;
+        wxColour fg = C_TEXT;
+        wxColour hd = m_isUser?C_TEXT:wxColour(30,30,30);
+        int bx = m_isUser? w-mar-maxW: mar+av+8, by=8;
+
+        // Avatar
+        int ax=m_isUser?w-mar-av:mar, ay=8;
+        wxColour avBg = m_isUser?C_ACCENT:wxColour(52,168,83);
+        dc.SetBrush(wxBrush(avBg));
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.DrawCircle(ax+av/2,ay+av/2,av/2);
+        dc.SetTextForeground(*wxWHITE);
+        dc.SetFont(GetFont(10,true));
+        wxString avTxt = m_isUser?wxT("You"):wxT("AI");
+        int aw,ah; dc.GetTextExtent(avTxt,&aw,&ah);
+        dc.DrawText(avTxt,ax+(av-aw)/2,ay+(av-ah)/2);
+
+        // Bubble
+        auto els = parseMarkdown(m_msg);
+        int ch=0;
+        for( auto& el: els )
+        {
+            ch+=TopPad(el.type);
+            if( el.type==MDType::BLANK ) {ch+=6;continue;}
+            dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
+            auto lines = Wrap(dc,el.text,maxW-pad*2);
+            ch+=(int)lines.GetCount()*LineH(el.type);
+        }
+        int bh=wxMax(ch+pad*2,av+8);
+        dc.SetBrush(wxBrush(bg));
+        dc.DrawRoundedRectangle(bx,by,maxW,bh,8);
+
+        // Content
+        int cy=by+pad;
+        for( auto& el: els )
+        {
+            cy+=TopPad(el.type);
+            if( el.type==MDType::BLANK ) {cy+=6;continue;}
+            int ex=bx+pad, lh=LineH(el.type);
+            wxColour lfg = IsHead(el.type)?hd:fg;
+            if( el.type==MDType::BULLET )
+            {
+                int tw,th; dc.GetTextExtent(wxT("\u2022 "),&tw,&th);
+                dc.SetTextForeground(lfg);
+                dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
+                dc.DrawText(wxT("\u2022 "),ex,cy); ex+=tw;
+            }
+            else if( el.type==MDType::NUMBER )
+            {
+                int tw,th; wxString ns=wxString::Format(wxT("%d. "),el.num);
+                dc.GetTextExtent(ns,&tw,&th);
+                dc.SetTextForeground(lfg);
+                dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
+                dc.DrawText(ns,ex,cy); ex+=tw;
+            }
+            auto lines = Wrap(dc,el.text,maxW-pad*2-(ex-bx-pad));
+            for( auto& ln: lines )
+            {
+                dc.SetTextForeground(lfg);
+                dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
+                dc.DrawText(ln,ex,cy);
+                cy+=lh;
+            }
+        }
+
+        // Time
+        dc.SetTextForeground(wxColour(150,150,150));
+        dc.SetFont(GetFont(8));
+        int tw,th; dc.GetTextExtent(m_time,&tw,&th);
+        dc.DrawText(m_time, m_isUser?w-mar-tw:mar+av+8, by+bh+2);
+    }
+
+    wxString m_role, m_msg, m_time;
+    bool     m_isUser;
+};
 
 AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, AI_TOOL_EXECUTOR* aTools )
     : wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxSize(380,550) ),
@@ -84,13 +393,19 @@ void AI_CHAT_PANEL::initUI()
     m_chat = new wxRichTextCtrl( this, wxID_ANY, wxEmptyString,
             wxDefaultPosition, wxDefaultSize,
             wxRE_MULTILINE|wxRE_READONLY|wxBORDER_NONE );
-    m_chat->SetBackgroundColour( C_BG );
-    m_chat->SetForegroundColour( C_TEXT );
-    wxFont chatFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL );
-    m_chat->SetFont( chatFont );
-    m_chat->SetMinSize( wxSize(-1,200) );
-    m_chat->Bind( wxEVT_SET_FOCUS, [](wxFocusEvent&){} ); // prevent focus stealing
-    ms->Add( m_chat, 1, wxEXPAND );
+    m_chat->Hide();  // 不使用 RichTextCtrl，改用自定义气泡
+
+    // 创建新的滚动窗口作为真正的聊天区
+    ChatViewData* cvd = new ChatViewData();
+    cvd->view = new wxScrolledWindow( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                       wxVSCROLL | wxFULL_REPAINT_ON_RESIZE );
+    cvd->view->SetBackgroundColour( C_BG );
+    cvd->sizer = new wxBoxSizer( wxVERTICAL );
+    cvd->view->SetSizer( cvd->sizer );
+    cvd->view->SetScrollRate( 0, 5 );
+    cvd->lastBubble = nullptr;
+    this->SetClientData( cvd );  // 把数据挂在自己身上
+    ms->Add( cvd->view, 1, wxEXPAND );
 
     // === 状态栏 ===
     m_statusLabel = new wxStaticText( this, wxID_ANY, wxEmptyString );
@@ -152,37 +467,18 @@ void AI_CHAT_PANEL::showWelcome()
 
 void AI_CHAT_PANEL::addBubble( const wxString& aRole, const wxString& aMsg )
 {
-    wxColour fg = C_TEXT;
+    ChatViewData* cvd = static_cast<ChatViewData*>( this->GetClientData() );
+    if( !cvd || !cvd->view ) return;
 
-    // User right-aligned, AI left-aligned
-    bool isUser = ( aRole == wxT( "You" ) );
-    m_chat->BeginAlignment( isUser ? wxTEXT_ALIGNMENT_RIGHT : wxTEXT_ALIGNMENT_LEFT );
+    AI_CHAT_BUBBLE* bubble = new AI_CHAT_BUBBLE( cvd->view, aRole, aMsg );
+    cvd->sizer->Add( bubble, 0, wxEXPAND | wxLEFT | wxRIGHT, 8 );
+    cvd->sizer->Layout();
+    cvd->view->FitInside();
+    cvd->lastBubble = bubble;
 
-    if( isUser )
-    {
-        m_chat->BeginTextColour( wxColour( 33, 100, 170 ) );
-        m_chat->BeginBold();
-        m_chat->WriteText( _( "You" ) + wxT( "\n" ) );
-        m_chat->EndBold();
-        m_chat->EndTextColour();
-    }
-    else
-    {
-        m_chat->BeginTextColour( wxColour( 33, 150, 80 ) );
-        m_chat->BeginBold();
-        m_chat->WriteText( _( "AI" ) + wxT( "\n" ) );
-        m_chat->EndBold();
-        m_chat->EndTextColour();
-    }
-
-    m_chat->BeginTextColour( fg );
-    m_chat->WriteText( aMsg + wxT( "\n" ) );
-    m_chat->EndTextColour();
-    m_chat->EndAlignment();
-    m_chat->Newline();
-
-    // scroll to bottom
-    m_chat->ShowPosition( m_chat->GetLastPosition() );
+    // Scroll to bottom
+    int vy = cvd->sizer->GetMinSize().y;
+    cvd->view->Scroll( 0, vy );
 }
 
 void AI_CHAT_PANEL::appendMsg( const wxString& r, const wxString& m )
@@ -235,9 +531,15 @@ void AI_CHAT_PANEL::clearAll()
         setThinking( false );
     }
 
-    // Clear chat display completely
-    m_chat->Clear();
-    m_chat->SetDefaultStyle( wxTextAttr() );
+    // Clear all bubbles from sizer
+    ChatViewData* cvd = static_cast<ChatViewData*>( this->GetClientData() );
+    if( cvd && cvd->sizer )
+    {
+        cvd->sizer->Clear( true );  // delete windows
+        cvd->sizer->Layout();
+        if( cvd->view ) cvd->view->FitInside();
+        cvd->lastBubble = nullptr;
+    }
 
     // Reset LLM: create fresh client to fully clear history + system prompt
     m_llm = AI_API_CLIENT();
@@ -422,15 +724,9 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
     }
 
     // Text-only: use streaming via AI_API_CLIENT
-    // Show streaming "AI" prefix (left-aligned)
-    m_chat->BeginAlignment( wxTEXT_ALIGNMENT_LEFT );
-    m_chat->BeginTextColour( wxColour( 33, 150, 80 ) );
-    m_chat->BeginBold();
-    m_chat->WriteText( _( "AI" ) + wxT( "\n" ) );
-    m_chat->EndBold();
-    m_chat->EndTextColour();
-    m_chat->EndAlignment();
-    m_timer.Start(60);
+    // Create empty AI bubble for streaming
+    addBubble( wxT( "AI" ), wxEmptyString );
+    m_timer.Start( 60 );
 
     AI_API_CLIENT* llm = &m_llm;
     std::mutex& mx = m_mutex;
@@ -458,34 +754,74 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
 
 void AI_CHAT_PANEL::onTimer(wxTimerEvent&)
 {
-    wxString n; {std::lock_guard<std::mutex> lk(m_mutex); if(m_partial.IsEmpty())return; n=m_partial;m_partial.Clear();}
-    m_chat->BeginAlignment( wxTEXT_ALIGNMENT_LEFT );
-    m_chat->WriteText(n);
-    m_chat->EndAlignment();
-    m_chat->ShowPosition(m_chat->GetLastPosition());
+    wxString n;
+    {
+        std::lock_guard<std::mutex> lk( m_mutex );
+        if( m_partial.IsEmpty() ) return;
+        n = m_partial;
+        m_partial.Clear();
+    }
+
+    ChatViewData* cvd = static_cast<ChatViewData*>( this->GetClientData() );
+    if( cvd && cvd->lastBubble && cvd->lastBubble->GetRole() == wxT( "AI" ) )
+    {
+        wxString cur = cvd->lastBubble->GetMessage();
+        cvd->lastBubble->SetMessage( cur + n );
+        cvd->sizer->Layout();
+        cvd->view->FitInside();
+        int vy = cvd->sizer->GetMinSize().y;
+        cvd->view->Scroll( 0, vy );
+    }
 }
 
 void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
 {
     m_timer.Stop(); setThinking(false);
-    wxString f=e.GetString();
-    {std::lock_guard<std::mutex> lk(m_mutex); if(!m_partial.IsEmpty()){
-        m_chat->BeginAlignment( wxTEXT_ALIGNMENT_LEFT );
-        m_chat->WriteText(m_partial);
-        m_chat->EndAlignment();
-        f+=m_partial;m_partial.Clear();}}
-    m_chat->Newline(); m_chat->Newline();
-    m_chat->ShowPosition(m_chat->GetLastPosition());
+    wxString f = e.GetString();
 
-    if(f.IsEmpty()||f.StartsWith(wxT("HTTP"))||f.StartsWith(wxT("CURL")))
+    ChatViewData* cvd = static_cast<ChatViewData*>( this->GetClientData() );
+
+    // Append remaining partial text
+    {
+        std::lock_guard<std::mutex> lk( m_mutex );
+        if( !m_partial.IsEmpty() )
+        {
+            if( cvd && cvd->lastBubble && cvd->lastBubble->GetRole() == wxT( "AI" ) )
+            {
+                wxString cur = cvd->lastBubble->GetMessage();
+                cvd->lastBubble->SetMessage( cur + m_partial );
+            }
+            f += m_partial;
+            m_partial.Clear();
+        }
+    }
+
+    if( f.IsEmpty() || f.StartsWith( wxT( "HTTP" ) ) || f.StartsWith( wxT( "CURL" ) ) )
     {
         wxString err = f;
         if( f.IsEmpty() && !m_llm.lastError().IsEmpty() )
             err = m_llm.lastError();
-        addBubble(wxT("AI"), err.IsEmpty()?_( "无响应。"):err);
+        // If last bubble is empty AI bubble, fill with error
+        if( cvd && cvd->lastBubble && cvd->lastBubble->GetRole() == wxT( "AI" )
+            && cvd->lastBubble->GetMessage().IsEmpty() )
+            cvd->lastBubble->SetMessage( err.IsEmpty() ? _( "无响应。" ) : err );
+        else if( err.IsEmpty() )
+            addBubble( wxT( "AI" ), _( "无响应。" ) );
+        else
+            addBubble( wxT( "AI" ), err );
     }
     else
-        m_llm.addAssistantMessage(f);
+    {
+        m_llm.addAssistantMessage( f );
+    }
 
-    if(m_worker){if(m_worker->joinable())m_worker->join();delete m_worker;m_worker=nullptr;}
+    if( cvd && cvd->sizer )
+    {
+        cvd->sizer->Layout();
+        if( cvd->view ) cvd->view->FitInside();
+        int vy = cvd->sizer->GetMinSize().y;
+        if( cvd->view ) cvd->view->Scroll( 0, vy );
+    }
+
+    if( m_worker ) { if( m_worker->joinable() ) m_worker->join(); delete m_worker; m_worker = nullptr; }
 }
