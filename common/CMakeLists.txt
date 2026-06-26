@@ -735,6 +735,7 @@ set( COMMON_IMPORT_GFX_SRCS
     ai/ai_settings.cpp
     ai/ai_image_utils.cpp
     ai/ai_chat_panel.cpp
+    ai/ai_input_composer.cpp
     ai/ai_chat_webview.cpp
     ai/ai_review_templates.cpp
     ai/ai_review_rules.cpp

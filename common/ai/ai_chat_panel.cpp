@@ -5,6 +5,7 @@
 #include <kicad_curl/kicad_curl_easy.h>
 #include <nlohmann/json.hpp>
 #include <wx/button.h>
+#include <wx/choice.h>
 #include <wx/dcbuffer.h>
 #include <wx/filedlg.h>
 #include <wx/font.h>
@@ -144,24 +145,14 @@ static const wxColour C_BG( 255, 255, 255 );         // 白色背景
 static const wxColour C_HEADER( 245, 245, 245 );      // 顶栏浅灰
 static const wxColour C_USER_BUBBLE( 220, 236, 245 ); // 用户气泡 (浅蓝)
 static const wxColour C_AI_BUBBLE( 245, 245, 245 );   // AI 气泡 (浅灰)
-static const wxColour C_INPUT_BG( 250, 250, 250 );    // 输入区
 static const wxColour C_TEXT( 30, 30, 30 );            // 主文字 (深黑)
 static const wxColour C_SUBTLE( 120, 120, 120 );      // 辅助文字
 static const wxColour C_BORDER( 200, 200, 200 );       // 边框
 static const wxColour C_ACCENT( 66, 133, 244 );        // 强调色 (蓝)
 static const wxColour C_BUTTON( 230, 230, 230 );       // 按钮
-static const wxColour C_BUTTON_HOVER( 210, 210, 210 );
 
 // Forward declaration
 class AI_CHAT_BUBBLE;
-
-// ===== 辅助结构：存储聊天区状态（挂在 wxPanel 上用 ClientData）=====
-struct ChatViewData
-{
-    wxScrolledWindow* view = nullptr;
-    wxBoxSizer*       sizer = nullptr;
-    AI_CHAT_BUBBLE*   lastBubble = nullptr;
-};
 
 // ===== 内部类：单个消息气泡 =====
 class AI_CHAT_BUBBLE : public wxPanel
@@ -347,6 +338,7 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, AI_TOOL_EXECUTOR* aTools )
     m_llm.setSettings( m_settings );
     SetBackgroundColour( C_BG );
     initUI();
+    setSettings( m_settings );  // Populate model selector in composer
 }
 
 AI_CHAT_PANEL::~AI_CHAT_PANEL()
@@ -356,7 +348,7 @@ void AI_CHAT_PANEL::initUI()
 {
     auto* ms = new wxBoxSizer( wxVERTICAL );
 
-    // === 顶栏 ===
+    // === 顶栏（简化版：标题 + 模板/设置/清空按钮）===
     m_header = new wxPanel( this, wxID_ANY, wxDefaultPosition, wxSize(-1,44) );
     m_header->SetBackgroundColour( C_HEADER );
     auto* hs = new wxBoxSizer( wxHORIZONTAL );
@@ -390,22 +382,13 @@ void AI_CHAT_PANEL::initUI()
     ms->Add( m_header, 0, wxEXPAND );
 
     // === 对话区 ===
-    m_chat = new wxRichTextCtrl( this, wxID_ANY, wxEmptyString,
-            wxDefaultPosition, wxDefaultSize,
-            wxRE_MULTILINE|wxRE_READONLY|wxBORDER_NONE );
-    m_chat->Hide();  // 不使用 RichTextCtrl，改用自定义气泡
-
-    // 创建新的滚动窗口作为真正的聊天区
-    ChatViewData* cvd = new ChatViewData();
-    cvd->view = new wxScrolledWindow( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+    m_chatView = new wxScrolledWindow( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                        wxVSCROLL | wxFULL_REPAINT_ON_RESIZE );
-    cvd->view->SetBackgroundColour( C_BG );
-    cvd->sizer = new wxBoxSizer( wxVERTICAL );
-    cvd->view->SetSizer( cvd->sizer );
-    cvd->view->SetScrollRate( 0, 5 );
-    cvd->lastBubble = nullptr;
-    this->SetClientData( cvd );  // 把数据挂在自己身上
-    ms->Add( cvd->view, 1, wxEXPAND );
+    m_chatView->SetBackgroundColour( C_BG );
+    m_chatSizer = new wxBoxSizer( wxVERTICAL );
+    m_chatView->SetSizer( m_chatSizer );
+    m_chatView->SetScrollRate( 0, 5 );
+    ms->Add( m_chatView, 1, wxEXPAND );
 
     // === 状态栏 ===
     m_statusLabel = new wxStaticText( this, wxID_ANY, wxEmptyString );
@@ -413,39 +396,20 @@ void AI_CHAT_PANEL::initUI()
     m_statusLabel->SetFont( wxFont(8,wxFONTFAMILY_DEFAULT,wxFONTSTYLE_NORMAL,wxFONTWEIGHT_NORMAL) );
     ms->Add( m_statusLabel, 0, wxEXPAND|wxLEFT|wxRIGHT, 12 );
 
-    // === 输入区 ===
-    auto* inputPanel = new wxPanel( this );
-    inputPanel->SetBackgroundColour( C_INPUT_BG );
-    auto* is = new wxBoxSizer( wxHORIZONTAL );
+    // === 新输入组合区 ===
+    m_composer = new AI_INPUT_COMPOSER( this );
+    m_composer->SetModelProfiles( m_settings );
 
-    m_uploadBtn = new wxButton( inputPanel, wxID_ANY, _( "+" ), wxDefaultPosition, wxSize(32,32) );
-    m_uploadBtn->SetToolTip( _( "上传图片" ) );
-    m_uploadBtn->SetBackgroundColour( C_BUTTON );
-    m_uploadBtn->SetForegroundColour( C_TEXT );
-    m_uploadBtn->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onUploadBtn, this );
-    is->Add( m_uploadBtn, 0, wxALIGN_CENTER_VERTICAL|wxLEFT, 8 );
+    // 设置回调
+    m_composer->onSend = [this]() { this->onSend(); };
+    m_composer->onInterrupt = [this]() { this->onInterrupt(); };
+    m_composer->onModelChange = [this](int idx, const wxString& name) { this->onModelChange(idx, name); };
 
-    m_input = new wxTextCtrl( inputPanel, wxID_ANY, wxEmptyString,
-            wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER|wxBORDER_NONE );
-    m_input->SetHint( _( "输入问题..." ) );
-    m_input->SetBackgroundColour( C_INPUT_BG );
-    m_input->SetForegroundColour( C_TEXT );
-    m_input->SetFont( wxFont(10,wxFONTFAMILY_DEFAULT,wxFONTSTYLE_NORMAL,wxFONTWEIGHT_NORMAL) );
-    is->Add( m_input, 1, wxALIGN_CENTER_VERTICAL|wxLEFT|wxRIGHT, 8 );
-
-    m_sendBtn = new wxButton( inputPanel, wxID_ANY, _( "发送" ), wxDefaultPosition, wxSize(56,32) );
-    m_sendBtn->SetBackgroundColour( C_ACCENT );
-    m_sendBtn->SetForegroundColour( *wxWHITE );
-    is->Add( m_sendBtn, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 8 );
-
-    inputPanel->SetSizer( is );
-    ms->Add( inputPanel, 0, wxEXPAND );
+    ms->Add( m_composer, 0, wxEXPAND );
 
     SetSizer( ms );
 
     // Events
-    m_sendBtn->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onSend, this );
-    m_input->Bind( wxEVT_TEXT_ENTER, &AI_CHAT_PANEL::onEnter, this );
     m_timer.SetOwner( this );
     Bind( wxEVT_TIMER, &AI_CHAT_PANEL::onTimer, this );
     Bind( AI_CHAT_DONE, &AI_CHAT_PANEL::onDone, this );
@@ -467,18 +431,16 @@ void AI_CHAT_PANEL::showWelcome()
 
 void AI_CHAT_PANEL::addBubble( const wxString& aRole, const wxString& aMsg )
 {
-    ChatViewData* cvd = static_cast<ChatViewData*>( this->GetClientData() );
-    if( !cvd || !cvd->view ) return;
+    if( !m_chatView || !m_chatSizer ) return;
 
-    AI_CHAT_BUBBLE* bubble = new AI_CHAT_BUBBLE( cvd->view, aRole, aMsg );
-    cvd->sizer->Add( bubble, 0, wxEXPAND | wxLEFT | wxRIGHT, 8 );
-    cvd->sizer->Layout();
-    cvd->view->FitInside();
-    cvd->lastBubble = bubble;
+    AI_CHAT_BUBBLE* bubble = new AI_CHAT_BUBBLE( m_chatView, aRole, aMsg );
+    m_chatSizer->Add( bubble, 0, wxEXPAND | wxLEFT | wxRIGHT, 8 );
+    m_chatSizer->Layout();
+    m_chatView->FitInside();
 
     // Scroll to bottom
-    int vy = cvd->sizer->GetMinSize().y;
-    cvd->view->Scroll( 0, vy );
+    int vy = m_chatSizer->GetMinSize().y;
+    m_chatView->Scroll( 0, vy );
 }
 
 void AI_CHAT_PANEL::appendMsg( const wxString& r, const wxString& m )
@@ -493,13 +455,19 @@ void AI_CHAT_PANEL::hideHeader()
 void AI_CHAT_PANEL::showStatus( const wxString& aText )
 { if(m_statusLabel) m_statusLabel->SetLabel(aText); }
 
-void AI_CHAT_PANEL::setSettings( const AI_SETTINGS& s ) { m_settings=s; m_llm.setSettings(s); }
+void AI_CHAT_PANEL::setSettings( const AI_SETTINGS& s )
+{
+    m_settings = s;
+
+    // Update model selector in composer
+    if( m_composer )
+        m_composer->SetModelProfiles( s );
+}
 
 void AI_CHAT_PANEL::setThinking( bool b )
 {
-    m_sendBtn->Enable(!b);
-    m_input->Enable(!b);
-    m_busy=b;
+    m_busy = b;
+    m_composer->SetGenerating( b );
     m_statusLabel->SetLabel( b ? _( "AI 正在思考..." ) : wxEmptyString );
 }
 
@@ -527,18 +495,17 @@ void AI_CHAT_PANEL::clearAll()
     if( m_busy )
     {
         m_timer.Stop();
+        m_interrupted = true;
         m_busy = false;
         setThinking( false );
     }
 
     // Clear all bubbles from sizer
-    ChatViewData* cvd = static_cast<ChatViewData*>( this->GetClientData() );
-    if( cvd && cvd->sizer )
+    if( m_chatSizer )
     {
-        cvd->sizer->Clear( true );  // delete windows
-        cvd->sizer->Layout();
-        if( cvd->view ) cvd->view->FitInside();
-        cvd->lastBubble = nullptr;
+        m_chatSizer->Clear( true );  // delete windows
+        m_chatSizer->Layout();
+        if( m_chatView ) m_chatView->FitInside();
     }
 
     // Reset LLM: create fresh client to fully clear history + system prompt
@@ -547,9 +514,10 @@ void AI_CHAT_PANEL::clearAll()
 
     // Clear all state
     m_sysCtx.Clear();
-    m_images.clear();
+    m_composer->ClearAll();
     m_partial.Clear();
     m_pending.Clear();
+    m_interrupted = false;
 
     showWelcome();
 }
@@ -558,24 +526,6 @@ void AI_CHAT_PANEL::onClearBtn(wxCommandEvent&)
 {
     clearAll();
     if(onClear) onClear();
-}
-
-void AI_CHAT_PANEL::onUploadBtn(wxCommandEvent&)
-{
-    wxFileDialog dlg( this, _( "选择图片" ), wxEmptyString, wxEmptyString,
-            _( "图片|*.jpg;*.jpeg;*.png;*.webp" ), wxFD_OPEN|wxFD_FILE_MUST_EXIST|wxFD_MULTIPLE );
-    if( dlg.ShowModal() != wxID_OK ) return;
-    wxArrayString paths; dlg.GetPaths( paths );
-    for( auto& p : paths )
-    {
-        wxString b64 = AI_IMAGE::imageToBase64DataUrl( p );
-        if( !b64.IsEmpty() )
-        {
-            m_images.push_back( b64 );
-            addBubble( wxT("You"), _( "[上传图片: ") + wxFileName(p).GetFullName() + wxT("]") );
-        }
-    }
-    if(onUpload) onUpload();
 }
 
 wxString AI_CHAT_PANEL::buildPrompt() const
@@ -587,34 +537,89 @@ wxString AI_CHAT_PANEL::buildPrompt() const
     return p;
 }
 
-void AI_CHAT_PANEL::onSend(wxCommandEvent&)
-{
-    if(m_busy) return;
-    wxString input = m_input->GetValue().Strip(wxString::both);
-    if( input.IsEmpty() && m_images.empty() ) return;
-    if( input.IsEmpty() ) input = _( "请描述这张图片" );
+// === 新的发送/中断方法 ===
 
-    m_input->Clear();
+void AI_CHAT_PANEL::onSend()
+{
+    if( m_busy ) return;
+
+    wxString input = m_composer->GetText();
+    const auto& attachments = m_composer->GetAttachments();
+
+    if( input.IsEmpty() && attachments.empty() ) return;
+    if( input.IsEmpty() ) input = _( "请描述这张图片" );
 
     // Preprocessing hook: parent handles local commands
     if( onPreProcess && onPreProcess( input ) )
         return;
 
-    addBubble( wxT("You"), input );
+    // 构建用户消息（包含附件预览）
+    wxString userMsg = input;
+    for( const auto& att : attachments )
+    {
+        if( att.type == AI_ATTACHMENT_TYPE::IMAGE )
+            userMsg += wxT( "\n[图片: " ) + att.fileName + wxT( "]" );
+        else
+            userMsg += wxT( "\n[文件: " ) + att.fileName + wxT( "]" );
+    }
 
-    std::vector<wxString> imgs = std::move(m_images);
-    m_images.clear();
+    addBubble( wxT("You"), userMsg );
+    m_composer->ClearAll();
 
-    if(!m_llm.isConfigured()){ addBubble(wxT("AI"),_( "请先在「设置」中配置 API。")); return; }
-    sendToLlm( input, imgs );
+    // 提取图片 Base64
+    std::vector<wxString> images;
+    for( const auto& att : attachments )
+    {
+        if( att.type == AI_ATTACHMENT_TYPE::IMAGE && !att.base64Data.IsEmpty() )
+            images.push_back( att.base64Data );
+    }
+
+    if( !m_llm.isConfigured() )
+    {
+        addBubble( wxT("AI"), _( "请先在「设置」中配置 API。" ) );
+        setThinking( false );
+        return;
+    }
+
+    sendToLlm( input, images );
 }
 
-void AI_CHAT_PANEL::onEnter(wxCommandEvent& aEvent) { onSend(aEvent); }
+void AI_CHAT_PANEL::onInterrupt()
+{
+    m_interrupted = true;
+    m_timer.Stop();
+
+    // 等待 worker 线程结束
+    if( m_worker )
+    {
+        if( m_worker->joinable() )
+            m_worker->join();
+        delete m_worker;
+        m_worker = nullptr;
+    }
+
+    setThinking( false );
+    addBubble( wxT("AI"), _( "已中断。" ) );
+}
+
+void AI_CHAT_PANEL::onModelChange( int aIndex, const wxString& aName )
+{
+    // 模型切换：清空 LLM 历史，避免旧模型的上下文干扰新模型
+    m_llm.clearHistory();
+
+    // Reload settings to pick up latest profiles
+    m_settings = ai_settings_load();
+
+    if( !aName.IsEmpty() )
+        showStatus( wxString::Format( _( "已切换到: %s" ), aName ) );
+}
 
 void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxString>& aImages )
 {
-    setThinking(true);
-    m_pending=aInput; m_partial.Clear();
+    setThinking( true );
+    m_interrupted = false;
+    m_pending = aInput;
+    m_partial.Clear();
 
     // Set system prompt with context
     wxString sp = buildPrompt();
@@ -622,14 +627,32 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
 
     bool hasImages = !aImages.empty();
 
+    // Resolve profile: manual selection or auto-detect
+    int profileIdx = m_composer->GetSelectedModelIndex();  // -1 = Auto
+
+    if( profileIdx < 0 )
+        profileIdx = ai_resolve_profile( m_settings, hasImages );
+
+    // Clamp to valid range
+    if( profileIdx < 0 || profileIdx >= (int) m_settings.profiles.size() )
+        profileIdx = 0;
+
+    const AI_PROFILE& prof = m_settings.profiles[profileIdx];
+    wxString ep    = prof.endpoint;
+    wxString ak    = prof.apiKey;
+    wxString model = prof.model;
+
+    // Apply resolved profile to LLM client
+    AI_SETTINGS resolved;
+    resolved.endpoint = ep;
+    resolved.apiKey   = ak;
+    resolved.model    = model;
+    m_llm.setSettings( resolved );
+
     // For images, use blocking call (no streaming)
     if( hasImages )
     {
         addBubble( wxT("AI"), wxT("...") );
-
-        wxString ep = m_settings.endpoint;
-        wxString ak = m_settings.apiKey;
-        wxString model = m_settings.model;
         std::vector<wxString> imgs = aImages;
         wxString input = aInput;
         AI_API_CLIENT* llm = &m_llm;
@@ -752,8 +775,13 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
     } );
 }
 
+// 记录最后一个气泡（用于流式更新）
+static AI_CHAT_BUBBLE* g_lastBubble = nullptr;
+
 void AI_CHAT_PANEL::onTimer(wxTimerEvent&)
 {
+    if( m_interrupted ) return;
+
     wxString n;
     {
         std::lock_guard<std::mutex> lk( m_mutex );
@@ -762,66 +790,114 @@ void AI_CHAT_PANEL::onTimer(wxTimerEvent&)
         m_partial.Clear();
     }
 
-    ChatViewData* cvd = static_cast<ChatViewData*>( this->GetClientData() );
-    if( cvd && cvd->lastBubble && cvd->lastBubble->GetRole() == wxT( "AI" ) )
+    // 获取最后一个 AI 气泡并更新
+    if( m_chatSizer && m_chatSizer->GetChildren().IsEmpty() == false )
     {
-        wxString cur = cvd->lastBubble->GetMessage();
-        cvd->lastBubble->SetMessage( cur + n );
-        cvd->sizer->Layout();
-        cvd->view->FitInside();
-        int vy = cvd->sizer->GetMinSize().y;
-        cvd->view->Scroll( 0, vy );
+        wxSizerItem* lastItem = m_chatSizer->GetChildren().back();
+        if( lastItem && lastItem->GetWindow() )
+        {
+            AI_CHAT_BUBBLE* bubble = dynamic_cast<AI_CHAT_BUBBLE*>( lastItem->GetWindow() );
+            if( bubble && bubble->GetRole() == wxT( "AI" ) )
+            {
+                wxString cur = bubble->GetMessage();
+                bubble->SetMessage( cur + n );
+                m_chatSizer->Layout();
+                m_chatView->FitInside();
+                int vy = m_chatSizer->GetMinSize().y;
+                m_chatView->Scroll( 0, vy );
+            }
+        }
     }
 }
 
 void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
 {
-    m_timer.Stop(); setThinking(false);
-    wxString f = e.GetString();
+    m_timer.Stop();
+    setThinking(false);
 
-    ChatViewData* cvd = static_cast<ChatViewData*>( this->GetClientData() );
+    // 如果被中断，不处理结果
+    if( m_interrupted )
+    {
+        if( m_worker )
+        {
+            if( m_worker->joinable() )
+                m_worker->join();
+            delete m_worker;
+            m_worker = nullptr;
+        }
+        return;
+    }
+
+    wxString f = e.GetString();
 
     // Append remaining partial text
     {
         std::lock_guard<std::mutex> lk( m_mutex );
         if( !m_partial.IsEmpty() )
         {
-            if( cvd && cvd->lastBubble && cvd->lastBubble->GetRole() == wxT( "AI" ) )
+            // 更新最后一个 AI 气泡
+            if( m_chatSizer && m_chatSizer->GetChildren().IsEmpty() == false )
             {
-                wxString cur = cvd->lastBubble->GetMessage();
-                cvd->lastBubble->SetMessage( cur + m_partial );
+                wxSizerItem* lastItem = m_chatSizer->GetChildren().back();
+                if( lastItem && lastItem->GetWindow() )
+                {
+                    AI_CHAT_BUBBLE* bubble = dynamic_cast<AI_CHAT_BUBBLE*>( lastItem->GetWindow() );
+                    if( bubble && bubble->GetRole() == wxT( "AI" ) )
+                    {
+                        wxString cur = bubble->GetMessage();
+                        bubble->SetMessage( cur + m_partial );
+                    }
+                }
             }
             f += m_partial;
             m_partial.Clear();
         }
     }
 
+    // 处理错误或空响应
     if( f.IsEmpty() || f.StartsWith( wxT( "HTTP" ) ) || f.StartsWith( wxT( "CURL" ) ) )
     {
         wxString err = f;
         if( f.IsEmpty() && !m_llm.lastError().IsEmpty() )
             err = m_llm.lastError();
-        // If last bubble is empty AI bubble, fill with error
-        if( cvd && cvd->lastBubble && cvd->lastBubble->GetRole() == wxT( "AI" )
-            && cvd->lastBubble->GetMessage().IsEmpty() )
-            cvd->lastBubble->SetMessage( err.IsEmpty() ? _( "无响应。" ) : err );
-        else if( err.IsEmpty() )
-            addBubble( wxT( "AI" ), _( "无响应。" ) );
+
+        // 如果最后一个 AI 气泡是空的，填充错误消息
+        if( m_chatSizer && m_chatSizer->GetChildren().IsEmpty() == false )
+        {
+            wxSizerItem* lastItem = m_chatSizer->GetChildren().back();
+            if( lastItem && lastItem->GetWindow() )
+            {
+                AI_CHAT_BUBBLE* bubble = dynamic_cast<AI_CHAT_BUBBLE*>( lastItem->GetWindow() );
+                if( bubble && bubble->GetRole() == wxT( "AI" ) && bubble->GetMessage().IsEmpty() )
+                    bubble->SetMessage( err.IsEmpty() ? _( "无响应。" ) : err );
+                else if( !err.IsEmpty() )
+                    addBubble( wxT( "AI" ), err );
+            }
+        }
         else
-            addBubble( wxT( "AI" ), err );
+        {
+            addBubble( wxT( "AI" ), err.IsEmpty() ? _( "无响应。" ) : err );
+        }
     }
     else
     {
         m_llm.addAssistantMessage( f );
     }
 
-    if( cvd && cvd->sizer )
+    // 更新布局
+    if( m_chatSizer )
     {
-        cvd->sizer->Layout();
-        if( cvd->view ) cvd->view->FitInside();
-        int vy = cvd->sizer->GetMinSize().y;
-        if( cvd->view ) cvd->view->Scroll( 0, vy );
+        m_chatSizer->Layout();
+        if( m_chatView ) m_chatView->FitInside();
+        int vy = m_chatSizer->GetMinSize().y;
+        if( m_chatView ) m_chatView->Scroll( 0, vy );
     }
 
-    if( m_worker ) { if( m_worker->joinable() ) m_worker->join(); delete m_worker; m_worker = nullptr; }
+    if( m_worker )
+    {
+        if( m_worker->joinable() )
+            m_worker->join();
+        delete m_worker;
+        m_worker = nullptr;
+    }
 }

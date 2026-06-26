@@ -3,6 +3,7 @@
 #include "ai_api_client.h"
 #include "ai_settings.h"
 #include "ai_tool_executor.h"
+#include "ai_input_composer.h"
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -10,6 +11,7 @@
 #include <wx/timer.h>
 
 class wxButton;
+class wxChoice;
 class wxTextCtrl;
 class wxRichTextCtrl;
 class wxStaticText;
@@ -47,11 +49,12 @@ public:
     std::function<void()> onSettings, onClear, onUpload;
 
 private:
-    void onSend(wxCommandEvent&), onEnter(wxCommandEvent&);
+    void onSend();
+    void onInterrupt();
+    void onModelChange( int aIndex, const wxString& aName );
     void onTimer(wxTimerEvent&), onDone(wxThreadEvent&);
     void onSettingsBtn(wxCommandEvent&);
     void onClearBtn(wxCommandEvent&);
-    void onUploadBtn(wxCommandEvent&);
     void onTemplateBtn(wxCommandEvent&);
 
     void sendToLlm( const wxString& aInput, const std::vector<wxString>& aImages={} );
@@ -67,15 +70,16 @@ private:
     std::function<wxString()> m_getCtx;
     bool m_busy;
 
-    // Streaming
+    // Streaming & Interrupt
     wxTimer m_timer; std::thread* m_worker;
     wxString m_partial, m_pending; std::mutex m_mutex;
+    std::atomic<bool> m_interrupted{ false };
 
     // UI elements
     wxPanel* m_header;
     wxStaticText* m_titleLabel, *m_statusLabel;
-    wxRichTextCtrl* m_chat;  // 对话气泡区
-    wxTextCtrl* m_input;
-    wxButton *m_sendBtn, *m_settingsBtn, *m_clearBtn, *m_uploadBtn, *m_templateBtn;
-    std::vector<wxString> m_images; // pending images
+    wxScrolledWindow* m_chatView;
+    wxBoxSizer* m_chatSizer;
+    AI_INPUT_COMPOSER* m_composer;  // 新输入组合区
+    wxButton *m_settingsBtn, *m_clearBtn, *m_templateBtn;
 };

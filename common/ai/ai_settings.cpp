@@ -1,19 +1,10 @@
 /*
- * This program source code file is part of KiCad, a free EDA CAD application.
- *
- * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
- *
- * This program is free software; you can redistribute it and/or
- * modify it under the terms of the GNU General Public License
- * as published by the Free Software Foundation; either version 2
- * of the License, or (at your option) any later version.
+ * KiCad AI - Multi-profile settings implementation
  */
-
 #include "ai_settings.h"
-
 #include <nlohmann/json.hpp>
-
 #include <wx/dialog.h>
+#include <wx/choice.h>
 #include <wx/file.h>
 #include <wx/filename.h>
 #include <wx/sizer.h>
@@ -22,32 +13,79 @@
 #include <wx/textctrl.h>
 
 
+static wxString getConfigPath()
+{
+    wxFileName cfgFile( wxStandardPaths::Get().GetUserConfigDir(),
+                        wxT( "kicad_ai_settings.json" ) );
+    cfgFile.AppendDir( wxT( "kicad" ) );
+    return cfgFile.GetFullPath();
+}
+
+
 AI_SETTINGS ai_settings_load()
 {
     AI_SETTINGS s;
-    s.endpoint = wxT( "https://api.openai.com/v1/chat/completions" );
-    s.model    = wxT( "gpt-4o" );
 
-    wxFileName cfgFile( wxStandardPaths::Get().GetUserConfigDir(), wxT( "kicad_ai_settings.json" ) );
-    cfgFile.AppendDir( wxT( "kicad" ) );
+    // Create 4 empty profile slots
+    for( int i = 0; i < 4; i++ )
+        s.profiles.push_back( AI_PROFILE() );
 
-    if( !cfgFile.FileExists() )
+    s.defaultProfile = 0;
+    s.visionProfile  = 1;
+
+    // Load from file
+    wxString path = getConfigPath();
+    if( !wxFileName::FileExists( path ) )
+    {
+        // Sync legacy fields
+        s.endpoint = s.profiles[0].endpoint;
+        s.model    = s.profiles[0].model;
+        s.apiKey   = s.profiles[0].apiKey;
+        return s;
+    }
+
+    wxFile file( path );
+    wxString content;
+    if( !file.ReadAll( &content ) )
         return s;
 
-    wxFile file( cfgFile.GetFullPath() );
-    wxString content;
-    if( file.ReadAll( &content ) )
+    try
     {
-        try
+        nlohmann::json j = nlohmann::json::parse( content.ToStdString() );
+
+        // New multi-profile format
+        if( j.contains( "profiles" ) && j["profiles"].is_array() )
         {
-            nlohmann::json j = nlohmann::json::parse( content.ToStdString() );
-            s.endpoint = wxString::FromUTF8( j.value( "endpoint",
-                    "https://api.openai.com/v1/chat/completions" ) );
-            s.model = wxString::FromUTF8( j.value( "model", "gpt-4o" ) );
-            s.apiKey = wxString::FromUTF8( j.value( "api_key", "" ) );
+            s.profiles.clear();
+            for( auto& p : j["profiles"] )
+            {
+                AI_PROFILE prof;
+                prof.name     = wxString::FromUTF8( p.value( "name", "" ) );
+                prof.endpoint = wxString::FromUTF8( p.value( "endpoint", "" ) );
+                prof.model    = wxString::FromUTF8( p.value( "model", "" ) );
+                prof.apiKey   = wxString::FromUTF8( p.value( "api_key", "" ) );
+                s.profiles.push_back( prof );
+            }
+            s.defaultProfile = j.value( "default_profile", 0 );
+            s.visionProfile  = j.value( "vision_profile", 1 );
         }
-        catch( ... ) {}
+        // Legacy single-model format
+        else if( j.contains( "endpoint" ) )
+        {
+            s.profiles[0].endpoint = wxString::FromUTF8( j.value( "endpoint", "" ) );
+            s.profiles[0].model    = wxString::FromUTF8( j.value( "model", "" ) );
+            s.profiles[0].apiKey   = wxString::FromUTF8( j.value( "api_key", "" ) );
+        }
+
+        // Sync legacy fields
+        if( !s.profiles.empty() )
+        {
+            s.endpoint = s.profiles[0].endpoint;
+            s.model    = s.profiles[0].model;
+            s.apiKey   = s.profiles[0].apiKey;
+        }
     }
+    catch( ... ) {}
 
     return s;
 }
@@ -56,73 +94,174 @@ AI_SETTINGS ai_settings_load()
 void ai_settings_save( const AI_SETTINGS& aSettings )
 {
     nlohmann::json j;
-    j["endpoint"] = aSettings.endpoint.ToStdString();
-    j["model"]    = aSettings.model.ToStdString();
-    j["api_key"]  = aSettings.apiKey.ToStdString();
+    nlohmann::json profs = nlohmann::json::array();
 
-    wxFileName cfgFile( wxStandardPaths::Get().GetUserConfigDir(), wxT( "kicad_ai_settings.json" ) );
-    cfgFile.AppendDir( wxT( "kicad" ) );
-    cfgFile.Mkdir( wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL );
+    for( const auto& p : aSettings.profiles )
+    {
+        profs.push_back( {
+            { "name",     p.name.ToStdString() },
+            { "endpoint", p.endpoint.ToStdString() },
+            { "model",    p.model.ToStdString() },
+            { "api_key",  p.apiKey.ToStdString() }
+        } );
+    }
 
-    wxFile file( cfgFile.GetFullPath(), wxFile::write );
+    j["profiles"]         = profs;
+    j["default_profile"]  = aSettings.defaultProfile;
+    j["vision_profile"]   = aSettings.visionProfile;
+
+    // Also save legacy fields for backward compatibility
+    if( !aSettings.profiles.empty() )
+    {
+        j["endpoint"] = aSettings.profiles[0].endpoint.ToStdString();
+        j["model"]    = aSettings.profiles[0].model.ToStdString();
+        j["api_key"]  = aSettings.profiles[0].apiKey.ToStdString();
+    }
+
+    wxString path = getConfigPath();
+    wxFileName fn( path );
+    fn.Mkdir( wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL );
+
+    wxFile file( path, wxFile::write );
     file.Write( wxString::FromUTF8( j.dump( 2 ) ) );
+}
+
+
+int ai_resolve_profile( const AI_SETTINGS& aSettings, bool aHasImages )
+{
+    if( aHasImages )
+    {
+        int idx = aSettings.visionProfile;
+        if( idx >= 0 && idx < (int) aSettings.profiles.size() )
+            return idx;
+        // Fallback: find first profile with non-empty key
+        for( int i = 0; i < (int) aSettings.profiles.size(); i++ )
+            if( !aSettings.profiles[i].apiKey.IsEmpty() )
+                return i;
+        return 0;
+    }
+
+    int idx = aSettings.defaultProfile;
+    if( idx >= 0 && idx < (int) aSettings.profiles.size() )
+        return idx;
+    return 0;
 }
 
 
 bool ai_settings_show_dialog( wxWindow* aParent, AI_SETTINGS& aSettings )
 {
-    wxDialog dlg( aParent, wxID_ANY, _( "AI API 设置" ), wxDefaultPosition, wxSize( 520, 380 ) );
+    wxDialog dlg( aParent, wxID_ANY, _( "AI API 设置" ), wxDefaultPosition,
+                  wxSize( 580, 680 ), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER );
     wxBoxSizer* sz = new wxBoxSizer( wxVERTICAL );
 
     // Title
-    auto* title = new wxStaticText( &dlg, wxID_ANY, _( "配置 AI 大模型接口" ) );
-    title->SetFont( title->GetFont().Bold().Scaled(1.1) );
+    auto* title = new wxStaticText( &dlg, wxID_ANY, _( "配置 AI 大模型接口（支持多模型自动切换）" ) );
+    title->SetFont( title->GetFont().Bold().Scaled( 1.05 ) );
     sz->Add( title, 0, wxALL, 12 );
 
-    // Endpoint
-    sz->Add( new wxStaticText( &dlg, wxID_ANY, _( "API Endpoint（接口地址）:" ) ), 0, wxLEFT|wxRIGHT, 12 );
-    wxTextCtrl* epCtrl = new wxTextCtrl( &dlg, wxID_ANY, aSettings.endpoint );
-    epCtrl->SetHint( wxT("https://api.openai.com/v1/chat/completions") );
-    sz->Add( epCtrl, 0, wxEXPAND|wxLEFT|wxRIGHT|wxTOP, 12 );
+    auto* hint = new wxStaticText( &dlg, wxID_ANY,
+        _( "Auto 模式：纯文本 → 模型1，图片 → 模型2。可在聊天面板手动切换。" ) );
+    hint->SetForegroundColour( wxColour( 120, 120, 120 ) );
+    hint->Wrap( 540 );
+    sz->Add( hint, 0, wxLEFT | wxRIGHT | wxBOTTOM, 12 );
 
-    auto* epHint = new wxStaticText( &dlg, wxID_ANY,
-        _( "常见格式：\n"
-           "  OpenAI:    https://api.openai.com/v1/chat/completions\n"
-           "  DeepSeek:  https://api.deepseek.com/v1/chat/completions\n"
-           "  通义千问:   https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions\n"
-           "  本地部署:   http://localhost:8080/v1/chat/completions" ) );
-    epHint->SetForegroundColour( wxColour( 100, 100, 100 ) );
-    epHint->SetFont( wxFont( 8, wxFONTFAMILY_MODERN, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
-    sz->Add( epHint, 0, wxLEFT|wxRIGHT|wxTOP, 12 );
+    // Scrollable area for profiles
+    auto* scrolled = new wxScrolledWindow( &dlg, wxID_ANY );
+    scrolled->SetScrollRate( 0, 10 );
 
-    // Model
-    sz->Add( new wxStaticText( &dlg, wxID_ANY, _( "Model（模型名称）:" ) ), 0, wxLEFT|wxRIGHT|wxTOP, 12 );
-    wxTextCtrl* mdCtrl = new wxTextCtrl( &dlg, wxID_ANY, aSettings.model );
-    mdCtrl->SetHint( wxT("gpt-4o / deepseek-chat / qwen-plus") );
-    sz->Add( mdCtrl, 0, wxEXPAND|wxLEFT|wxRIGHT|wxTOP, 6 );
+    const int MAX_PROFILES = 4;
+    wxTextCtrl* epCtrls[4]  = {};
+    wxTextCtrl* mdCtrls[4]  = {};
+    wxTextCtrl* keyCtrls[4] = {};
 
-    // API Key
-    sz->Add( new wxStaticText( &dlg, wxID_ANY, _( "API Key（密钥）:" ) ), 0, wxLEFT|wxRIGHT|wxTOP, 12 );
-    wxTextCtrl* keyCtrl = new wxTextCtrl( &dlg, wxID_ANY, aSettings.apiKey,
-                                          wxDefaultPosition, wxDefaultSize, wxTE_PASSWORD );
-    keyCtrl->SetHint( wxT("sk-...") );
-    sz->Add( keyCtrl, 0, wxEXPAND|wxLEFT|wxRIGHT|wxTOP, 6 );
+    wxString profileLabels[] = { _( "模型 1（默认文本模型）" ),
+                                 _( "模型 2（视觉模型）" ),
+                                 _( "模型 3（备用模型）" ),
+                                 _( "模型 4（其他模型）" ) };
+
+    wxString epHints[] = {
+        wxT( "https://api.deepseek.com/v1/chat/completions" ),
+        wxT( "https://api.openai.com/v1/chat/completions" ),
+        wxT( "https://api.openai.com/v1/chat/completions" ),
+        wxT( "https://api.openai.com/v1/chat/completions" )
+    };
+
+    auto* profileSizer = new wxBoxSizer( wxVERTICAL );
+
+    for( int i = 0; i < MAX_PROFILES; i++ )
+    {
+        auto* box = new wxStaticBox( scrolled, wxID_ANY, profileLabels[i] );
+        auto* boxSz = new wxStaticBoxSizer( box, wxVERTICAL );
+
+        auto* grid = new wxFlexGridSizer( 2, 6, 10 );
+        grid->AddGrowableCol( 1 );
+
+        wxString existing_ep, existing_md, existing_key;
+        if( i < (int) aSettings.profiles.size() )
+        {
+            existing_ep  = aSettings.profiles[i].endpoint;
+            existing_md  = aSettings.profiles[i].model;
+            existing_key = aSettings.profiles[i].apiKey;
+        }
+
+        grid->Add( new wxStaticText( box, wxID_ANY, _( "Endpoint:" ) ), 0, wxALIGN_CENTER_VERTICAL );
+        epCtrls[i] = new wxTextCtrl( box, wxID_ANY, existing_ep );
+        epCtrls[i]->SetHint( epHints[i] );
+        grid->Add( epCtrls[i], 1, wxEXPAND );
+
+        grid->Add( new wxStaticText( box, wxID_ANY, _( "Model:" ) ), 0, wxALIGN_CENTER_VERTICAL );
+        mdCtrls[i] = new wxTextCtrl( box, wxID_ANY, existing_md );
+        mdCtrls[i]->SetHint( wxT( "deepseek-chat / mimo-v2.5 / gpt-4o" ) );
+        grid->Add( mdCtrls[i], 1, wxEXPAND );
+
+        grid->Add( new wxStaticText( box, wxID_ANY, _( "API Key:" ) ), 0, wxALIGN_CENTER_VERTICAL );
+        keyCtrls[i] = new wxTextCtrl( box, wxID_ANY, existing_key,
+                                      wxDefaultPosition, wxDefaultSize, wxTE_PASSWORD );
+        keyCtrls[i]->SetHint( wxT( "sk-..." ) );
+        grid->Add( keyCtrls[i], 1, wxEXPAND );
+
+        boxSz->Add( grid, 1, wxEXPAND | wxALL, 10 );
+        profileSizer->Add( boxSz, 0, wxEXPAND | wxBOTTOM, 8 );
+    }
+
+    scrolled->SetSizer( profileSizer );
+    scrolled->FitInside();
+    sz->Add( scrolled, 1, wxEXPAND | wxLEFT | wxRIGHT, 12 );
 
     // Buttons
     wxBoxSizer* btnSz = new wxBoxSizer( wxHORIZONTAL );
     btnSz->AddStretchSpacer();
     btnSz->Add( new wxButton( &dlg, wxID_CANCEL, _( "取消" ) ), 0, wxRIGHT, 8 );
     btnSz->Add( new wxButton( &dlg, wxID_OK, _( "保存" ) ), 0 );
-    sz->Add( btnSz, 0, wxEXPAND|wxALL, 12 );
+    sz->Add( btnSz, 0, wxEXPAND | wxALL, 12 );
 
     dlg.SetSizer( sz );
     dlg.Layout();
 
     if( dlg.ShowModal() == wxID_OK )
     {
-        aSettings.endpoint = epCtrl->GetValue().Strip();
-        aSettings.model    = mdCtrl->GetValue().Strip();
-        aSettings.apiKey   = keyCtrl->GetValue().Strip();
+        aSettings.profiles.clear();
+        for( int i = 0; i < MAX_PROFILES; i++ )
+        {
+            AI_PROFILE p;
+            p.endpoint = epCtrls[i]->GetValue().Strip();
+            p.model    = mdCtrls[i]->GetValue().Strip();
+            p.apiKey   = keyCtrls[i]->GetValue().Strip();
+            aSettings.profiles.push_back( p );
+        }
+
+        // Sync legacy fields (use first profile with a key)
+        for( const auto& p : aSettings.profiles )
+        {
+            if( !p.apiKey.IsEmpty() )
+            {
+                aSettings.endpoint = p.endpoint;
+                aSettings.model    = p.model;
+                aSettings.apiKey   = p.apiKey;
+                break;
+            }
+        }
+
         ai_settings_save( aSettings );
         return true;
     }
