@@ -22,6 +22,7 @@
 #include <template_fieldnames.h>
 #include <title_block.h>
 
+#include <kiway.h>
 #include <nlohmann/json.hpp>
 #include <wx/button.h>
 #include <wx/sizer.h>
@@ -78,7 +79,7 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     closeBtn->SetBackgroundColour( wxColour( 230, 230, 230 ) );
     closeBtn->SetForegroundColour( wxColour( 30, 30, 30 ) );
     closeBtn->Bind( wxEVT_BUTTON,
-        [this]( wxCommandEvent& ) { EndModal( wxID_CLOSE ); } );
+        [this]( wxCommandEvent& ) { Close(); } );
     row1->Add( closeBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8 );
 
     ts->Add( row1, 0, wxEXPAND | wxTOP | wxBOTTOM, 6 );
@@ -117,6 +118,17 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     m_extJson = sch_extractExtensions( &m_frame->Schematic() );
     m_loaded = true;
     updateStats();
+
+    // Modeless: destroy on close (ShowModal not used)
+    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
+    {
+        evt.Skip();   // Let DIALOG_SHIM save control state
+        Destroy();    // Self-destruct
+    } );
+
+    // Modeless: clear the KIWAY blocking-dialog flag so tools remain interactive
+    if( HasKiway() )
+        Kiway().SetBlockingDialog( nullptr );
 
     SetSizer( ms );
     Layout();

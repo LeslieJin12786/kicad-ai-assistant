@@ -30,6 +30,7 @@
 
 
 class KICAD_MANAGER_FRAME;
+class DIALOG_AI_ASSISTANT;
 
 
 /**
@@ -89,6 +90,7 @@ private:
 private:
     KICAD_MANAGER_FRAME* m_frame;           ///< Pointer to the currently used edit/draw frame.
     bool                 m_inShowPlayer;    ///< Re-entrancy guard
+    DIALOG_AI_ASSISTANT* m_aiAssistant = nullptr;
 };
 
 #endif

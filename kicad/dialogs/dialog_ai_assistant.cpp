@@ -11,4 +11,11 @@ DIALOG_AI_ASSISTANT::DIALOG_AI_ASSISTANT( wxWindow* parent, const wxString& info
     auto* s = new wxBoxSizer( wxVERTICAL );
     s->Add( m_chat, 1, wxEXPAND );
     SetSizer( s );
+
+    // Modeless: destroy on close (ShowModal not used)
+    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
+    {
+        evt.Skip();   // Default close handling
+        Destroy();    // Self-destruct
+    } );
 }

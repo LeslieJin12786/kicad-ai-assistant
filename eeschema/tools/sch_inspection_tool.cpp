@@ -326,8 +326,20 @@ int SCH_INSPECTION_TOOL::AiSchematicReview( const TOOL_EVENT& aEvent )
 
     wxCHECK( schEditorFrame, 0 );
 
-    DIALOG_AI_SCHEMATIC_REVIEW dlg( schEditorFrame );
-    dlg.ShowModal();
+    if( m_aiSchematicReview )
+    {
+        m_aiSchematicReview->Raise();
+        return 0;
+    }
+
+    m_aiSchematicReview = new DIALOG_AI_SCHEMATIC_REVIEW( schEditorFrame );
+
+    m_aiSchematicReview->Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& )
+    {
+        m_aiSchematicReview = nullptr;
+    } );
+
+    m_aiSchematicReview->Show( true );
 
     return 0;
 }

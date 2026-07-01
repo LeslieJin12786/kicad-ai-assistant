@@ -41,7 +41,7 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     auto* kb=new wxButton(this,wxID_ANY,_("知识库"));kb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onKnowledge,this);bs->Add(kb,0,wxRIGHT,10);
     auto* sb=new wxButton(this,wxID_ANY,_("设置"));sb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onSettings,this);bs->Add(sb,0,wxRIGHT,10);
     auto* cb=new wxButton(this,wxID_ANY,_("清空对话"));cb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onClear,this);bs->Add(cb,0,wxRIGHT,10);
-    auto* cl=new wxButton(this,wxID_CLOSE,_("关闭"));cl->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){EndModal(wxID_CLOSE);});bs->Add(cl,0);
+    auto* cl=new wxButton(this,wxID_CLOSE,_("关闭"));cl->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){Close();});bs->Add(cl,0);
     ms->Add(bs,0,wxALIGN_CENTER_HORIZONTAL|wxBOTTOM,10);
     m_sendBtn->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onSend,this);
     m_input->Bind(wxEVT_TEXT_ENTER,&DIALOG_AI_LAYOUT_ANALYSIS::onEnter,this);
@@ -49,6 +49,13 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     Bind(PCB_STREAM_DONE,&DIALOG_AI_LAYOUT_ANALYSIS::onStreamDone,this);
     wxString kd=wxStandardPaths::Get().GetUserConfigDir()+wxT("\\kicad\\knowledge");
     m_kb.loadFromDirectory(kd);
+    // Modeless: destroy on close (ShowModal not used)
+    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
+    {
+        evt.Skip();   // Let DIALOG_SHIM save control state
+        Destroy();    // Self-destruct
+    } );
+
     SetSizer(ms);Layout();m_input->SetFocus();finishDialogSettings();
 }
 DIALOG_AI_LAYOUT_ANALYSIS::~DIALOG_AI_LAYOUT_ANALYSIS()

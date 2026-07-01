@@ -34,6 +34,7 @@
 
 class CONNECTIVITY_DATA;
 class FOOTPRINT_DIFF_WIDGET;
+class DIALOG_AI_LAYOUT_ANALYSIS;
 
 
 /**
@@ -150,6 +151,7 @@ private:
     std::set<int>       m_lastHighlighted;      // For toggling between last two highlighted nets
 
     CONNECTIVITY_DATA*  m_dynamicData;      // Cached connectivity data from the selection
+    DIALOG_AI_LAYOUT_ANALYSIS* m_aiLayoutAnalysis = nullptr;
 };
 
 #endif //BOARD_INSPECTION_TOOL_H

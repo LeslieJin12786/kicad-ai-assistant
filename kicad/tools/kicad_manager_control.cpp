@@ -991,8 +991,20 @@ int KICAD_MANAGER_CONTROL::ShowAiAssistant( const TOOL_EVENT& aEvent )
         projectInfo = _( "No project loaded" );
     }
 
-    DIALOG_AI_ASSISTANT dlg( m_frame, projectInfo );
-    dlg.ShowModal();
+    if( m_aiAssistant )
+    {
+        m_aiAssistant->Raise();
+        return 0;
+    }
+
+    m_aiAssistant = new DIALOG_AI_ASSISTANT( m_frame, projectInfo );
+
+    m_aiAssistant->Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& )
+    {
+        m_aiAssistant = nullptr;
+    } );
+
+    m_aiAssistant->Show( true );
     return 0;
 }
 
