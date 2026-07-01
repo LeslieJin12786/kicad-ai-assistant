@@ -79,7 +79,7 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     closeBtn->SetBackgroundColour( wxColour( 230, 230, 230 ) );
     closeBtn->SetForegroundColour( wxColour( 30, 30, 30 ) );
     closeBtn->Bind( wxEVT_BUTTON,
-        [this]( wxCommandEvent& ) { Close(); } );
+        [this]( wxCommandEvent& ) { Destroy(); } );
     row1->Add( closeBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8 );
 
     ts->Add( row1, 0, wxEXPAND | wxTOP | wxBOTTOM, 6 );
@@ -98,7 +98,8 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     m_chatPanel = new AI_CHAT_PANEL( this );
     m_chatPanel->hideHeader();
 
-    m_chatPanel->setContextFn( [this]() -> wxString { return systemPrompt(); } );
+    m_chatPanel->setContextFn(
+        [this]( const wxString& aQuery ) -> wxString { return systemPrompt( aQuery ); } );
 
     m_chatPanel->onPreProcess = [this]( const wxString& input ) -> bool
     {
@@ -122,8 +123,7 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     // Modeless: destroy on close (ShowModal not used)
     Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
     {
-        evt.Skip();   // Let DIALOG_SHIM save control state
-        Destroy();    // Self-destruct
+        Destroy();  // hides window + schedules deletion
     } );
 
     // Modeless: clear the KIWAY blocking-dialog flag so tools remain interactive
@@ -324,7 +324,7 @@ bool DIALOG_AI_SCHEMATIC_REVIEW::preprocessInput( const wxString& aInput )
 
 // ===== Context building =====
 
-wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt() const
+wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt( const wxString& aQuery ) const
 {
     wxString p;
 
@@ -349,10 +349,14 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt() const
 
     if( !m_kb.isEmpty() )
     {
-        wxString ksr = m_kb.keywordSearch(
-            _( "逆变器 功率 MOSFET IGBT 驱动 变压器 电感 EMC 热设计" ), 5 );
+        // 用用户的实际问题检索知识库；问题为空（如自动评审）时回退到领域关键词
+        wxString q = aQuery.Strip( wxString::both );
+        if( q.IsEmpty() )
+            q = _( "逆变器 功率 MOSFET IGBT 驱动 变压器 电感 EMC 热设计" );
+
+        wxString ksr = m_kb.retrieveContext( q, 7000 );
         if( !ksr.IsEmpty() )
-            p += wxT( "## 参考资料\n" ) + ksr + wxT( "\n" );
+            p += wxT( "## 知识库参考资料\n" ) + ksr + wxT( "\n" );
     }
 
     p += buildContext();

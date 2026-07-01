@@ -13,9 +13,5 @@ DIALOG_AI_ASSISTANT::DIALOG_AI_ASSISTANT( wxWindow* parent, const wxString& info
     SetSizer( s );
 
     // Modeless: destroy on close (ShowModal not used)
-    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
-    {
-        evt.Skip();   // Default close handling
-        Destroy();    // Self-destruct
-    } );
+    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt ) { Destroy(); } );
 }

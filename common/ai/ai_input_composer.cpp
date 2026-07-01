@@ -3,6 +3,7 @@
  */
 #include "ai_input_composer.h"
 #include "ai_image_utils.h"
+#include <wx/accel.h>
 #include <wx/clipbrd.h>
 #include <wx/dcbuffer.h>
 #include <wx/dataobj.h>
@@ -32,7 +33,7 @@ static const wxColour C_REMOVE( 200, 200, 200 );
 // ===== AI_ATTACHMENT_CARD 实现 =====
 
 AI_ATTACHMENT_CARD::AI_ATTACHMENT_CARD( wxWindow* aParent, const AI_ATTACHMENT& aAttachment )
-    : wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxSize( 140, 60 ),
+    : wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                wxFULL_REPAINT_ON_RESIZE | wxBORDER_NONE ),
       m_attachment( aAttachment )
 {
@@ -44,14 +45,21 @@ AI_ATTACHMENT_CARD::AI_ATTACHMENT_CARD( wxWindow* aParent, const AI_ATTACHMENT& 
     Bind( wxEVT_ENTER_WINDOW, &AI_ATTACHMENT_CARD::onMouseEnter, this );
     Bind( wxEVT_LEAVE_WINDOW, &AI_ATTACHMENT_CARD::onMouseLeave, this );
 
-    // 删除按钮（右上角）- 用 wxButton 实现
+    // 使用 sizer 管理布局
+    auto* sizer = new wxBoxSizer( wxVERTICAL );
+    sizer->Add( 0, 60, 0 );
+    SetSizer( sizer );
+    SetMinSize( wxSize( 140, 60 ) );
+    SetMaxSize( wxSize( 140, 60 ) );
+
     wxButton* removeBtn = new wxButton( this, wxID_ANY, wxT( "×" ),
-                                        wxPoint( 120, 4 ), wxSize( 16, 16 ),
+                                        wxDefaultPosition, wxSize( 16, 16 ),
                                         wxBORDER_NONE );
     removeBtn->SetBackgroundColour( C_REMOVE );
     removeBtn->SetForegroundColour( C_TEXT );
     removeBtn->SetFont( wxFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD ) );
     removeBtn->Bind( wxEVT_BUTTON, &AI_ATTACHMENT_CARD::onRemoveClick, this );
+    removeBtn->Move( wxPoint( 120, 4 ) );
 }
 
 void AI_ATTACHMENT_CARD::onRemoveClick( wxCommandEvent& )
@@ -149,16 +157,14 @@ wxString AI_ATTACHMENT_CARD::formatFileSize( size_t bytes ) const
 // ===== AI_ATTACHMENT_AREA 实现 =====
 
 AI_ATTACHMENT_AREA::AI_ATTACHMENT_AREA( wxWindow* aParent )
-    : wxScrolledWindow( aParent, wxID_ANY, wxDefaultPosition, wxSize( -1, 0 ),
-                        wxVSCROLL | wxBORDER_NONE )
+    : wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxSize( -1, 0 ),
+               wxBORDER_NONE )
 {
     SetBackgroundColour( C_BG );
-    SetScrollRate( 0, 5 );
 
     m_wrapSizer = new wxWrapSizer( wxHORIZONTAL );
     SetSizer( m_wrapSizer );
 
-    // 初始隐藏（没有附件时）
     Hide();
 }
 
@@ -179,7 +185,7 @@ bool AI_ATTACHMENT_AREA::AddFile( const wxString& aFilePath )
     {
         att.type = AI_ATTACHMENT_TYPE::IMAGE;
         att.mimeType = AI_IMAGE::getMimeType( aFilePath );
-        att.base64Data = AI_IMAGE::imageToBase64DataUrl( aFilePath, 256 );  // 缩略图尺寸
+        att.base64Data = AI_IMAGE::imageToBase64DataUrl( aFilePath, 1024 );  // 发送用尺寸
 
         // 加载缩略图
         wxImage img( aFilePath );
@@ -243,7 +249,7 @@ bool AI_ATTACHMENT_AREA::AddImage( const wxImage& aImage, const wxString& aName 
     att.filePath = tmpPath;
 
     wxFile f( tmpPath );
-    att.fileSize = f.Length();
+    att.fileSize = (size_t) f.Length();
 
     // 创建 Base64（用于发送）
     att.base64Data = AI_IMAGE::imageToBase64DataUrl( tmpPath, 1024 );
@@ -293,7 +299,6 @@ void AI_ATTACHMENT_AREA::rebuildLayout()
     }
 
     Layout();
-    FitInside();
 }
 
 void AI_ATTACHMENT_AREA::showOrHide()
@@ -306,15 +311,22 @@ void AI_ATTACHMENT_AREA::showOrHide()
     else
     {
         Show();
-        // 计算高度：每行最多 3 个卡片，每个高度 60 + spacing
         int rowCount = (int)( m_cards.size() / 3 ) + 1;
         int height = rowCount * 68 + 8;
         SetMinSize( wxSize( -1, wxMin( height, 150 ) ) );
     }
 
-    // 通知父窗口重新布局
-    if( GetParent() && GetParent()->GetSizer() )
-        GetParent()->GetSizer()->Layout();
+    // 通知所有父窗口重新布局，确保整个面板都能正确调整大小
+    wxWindow* win = this;
+    while( win )
+    {
+        if( win->GetSizer() )
+            win->GetSizer()->Layout();
+        win = win->GetParent();
+    }
+
+    if( !m_attachments.empty() )
+        Refresh();
 }
 
 void AI_ATTACHMENT_AREA::Clear()
@@ -449,6 +461,13 @@ void AI_INPUT_COMPOSER::initUI()
 
     SetSizer( mainSizer );
     Layout();
+
+    // 设置 Ctrl+V 加速器，确保图片粘贴能被正确拦截
+    wxAcceleratorEntry entries[1];
+    entries[0].Set( wxACCEL_CTRL, 'V', AI_ID_PASTE );
+    wxAcceleratorTable accel( 1, entries );
+    SetAcceleratorTable( accel );
+    Bind( wxEVT_MENU, &AI_INPUT_COMPOSER::onPasteAccel, this, AI_ID_PASTE );
 }
 
 bool AI_INPUT_COMPOSER::onPasteHook()
@@ -461,6 +480,21 @@ bool AI_INPUT_COMPOSER::onPasteHook()
         return true;  // 已处理，不让文本框粘贴
     }
     return false;
+}
+
+void AI_INPUT_COMPOSER::onPasteAccel( wxCommandEvent& )
+{
+    // Ctrl+V 加速器：先检查图片，再让文本框处理文本粘贴
+    if( !m_attachmentArea->AddFromClipboard() )
+    {
+        // 不是图片，模拟文本粘贴
+        m_textInput->Paste();
+    }
+    else
+    {
+        if( onAttachmentAdd )
+            onAttachmentAdd();
+    }
 }
 
 void AI_INPUT_COMPOSER::onAttachClick( wxCommandEvent& )

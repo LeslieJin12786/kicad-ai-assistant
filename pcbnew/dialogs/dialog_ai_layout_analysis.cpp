@@ -41,7 +41,7 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     auto* kb=new wxButton(this,wxID_ANY,_("知识库"));kb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onKnowledge,this);bs->Add(kb,0,wxRIGHT,10);
     auto* sb=new wxButton(this,wxID_ANY,_("设置"));sb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onSettings,this);bs->Add(sb,0,wxRIGHT,10);
     auto* cb=new wxButton(this,wxID_ANY,_("清空对话"));cb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onClear,this);bs->Add(cb,0,wxRIGHT,10);
-    auto* cl=new wxButton(this,wxID_CLOSE,_("关闭"));cl->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){Close();});bs->Add(cl,0);
+    auto* cl=new wxButton(this,wxID_CLOSE,_("关闭"));cl->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){Destroy();});bs->Add(cl,0);
     ms->Add(bs,0,wxALIGN_CENTER_HORIZONTAL|wxBOTTOM,10);
     m_sendBtn->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onSend,this);
     m_input->Bind(wxEVT_TEXT_ENTER,&DIALOG_AI_LAYOUT_ANALYSIS::onEnter,this);
@@ -50,11 +50,7 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     wxString kd=wxStandardPaths::Get().GetUserConfigDir()+wxT("\\kicad\\knowledge");
     m_kb.loadFromDirectory(kd);
     // Modeless: destroy on close (ShowModal not used)
-    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
-    {
-        evt.Skip();   // Let DIALOG_SHIM save control state
-        Destroy();    // Self-destruct
-    } );
+    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt ) { Destroy(); } );
 
     SetSizer(ms);Layout();m_input->SetFocus();finishDialogSettings();
 }
@@ -127,10 +123,8 @@ wxString DIALOG_AI_LAYOUT_ANALYSIS::systemPrompt() const
     if(!m_templates.IsEmpty()){ p+=_("你是一位资深PCB工程师，请按以下标准评审：\n\n"); for(const auto& tn:m_templates){auto pr=find_template_prompt(tn);if(!pr.IsEmpty())p+=pr+wxT("\n\n---\n\n");} }
     else p+=_("你是一位资深PCB工程师，请基于以下PCB数据回答用户问题。回答要专业、准确、简洁。\n\n");
     if(!m_kb.isEmpty()){
-        p+=wxT("## 知识库文档列表\n"); wxString ls;
-        for(const auto& c:m_kb.chunks()){ if(c.source!=ls){ls=c.source;p+=wxT("[")+c.source+wxT("]\n");} p+=wxT("  ")+c.title+wxT(": ")+c.text.Left(80)+wxT("...\n"); }
-        wxString ks=m_kb.keywordSearch(_("PCB 布局 电源 信号 DRC DFM 设计 规则"),3);
-        if(!ks.IsEmpty()) p+=wxT("\n## 检索到的参考资料\n")+ks+wxT("\n"); }
+        p+=wxT("## 知识库文档\n"); wxString ls;
+        for(const auto& c:m_kb.chunks()){ if(c.source!=ls){ls=c.source;p+=wxT("- ")+c.source+wxT("\n");} } }
     p+=wxT("## PCB完整数据\n")+fullContext(); return p;
 }
 
@@ -146,8 +140,8 @@ void DIALOG_AI_LAYOUT_ANALYSIS::sendToLlm(const wxString& aInput)
 {
     m_busy=true;m_pending=aInput;m_partial.Clear(); wxString sp=systemPrompt();
     if(!m_kb.isEmpty()){
-        if(m_kb.chunkCount()<=5){ sp+=wxT("\n## 知识库全部内容\n"); for(const auto& c:m_kb.chunks()) sp+=c.text+wxT("\n\n"); }
-        else { wxString ks=m_kb.keywordSearch(aInput,3); if(!ks.IsEmpty()) sp+=wxT("\n## 相关知识库资料\n")+ks+wxT("\n"); } }
+        wxString kb=m_kb.retrieveContext(aInput,8000);
+        if(!kb.IsEmpty()) sp+=wxT("\n## 知识库参考资料\n")+kb+wxT("\n"); }
     nlohmann::json req;req["model"]=m_s.model.ToStdString();req["temperature"]=0.3;req["max_tokens"]=3000;req["stream"]=true;
     req["messages"]={{{"role","system"},{"content",sp.ToStdString()}},{{"role","user"},{"content",aInput.ToStdString()}}};
     wxString body=wxString::FromUTF8(req.dump()),ep=m_s.endpoint,ak=m_s.apiKey;

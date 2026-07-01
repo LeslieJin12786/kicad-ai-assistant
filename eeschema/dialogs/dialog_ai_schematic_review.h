@@ -51,7 +51,7 @@ private:
 
     bool preprocessInput( const wxString& aInput );
     wxString buildContext() const;
-    wxString systemPrompt() const;
+    wxString systemPrompt( const wxString& aQuery ) const;
     void updateStats();
     void rebuildCache();
 

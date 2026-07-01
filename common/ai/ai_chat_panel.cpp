@@ -528,10 +528,10 @@ void AI_CHAT_PANEL::onClearBtn(wxCommandEvent&)
     if(onClear) onClear();
 }
 
-wxString AI_CHAT_PANEL::buildPrompt() const
+wxString AI_CHAT_PANEL::buildPrompt( const wxString& aInput ) const
 {
     wxString p = m_sysCtx;
-    if(m_getCtx) p += wxT("\n## 当前上下文\n") + m_getCtx();
+    if(m_getCtx) p += wxT("\n## 当前上下文\n") + m_getCtx( aInput );
     if(m_tools && !m_tools->tools().empty())
         p += wxT("\n## 可用工具\n") + m_tools->toolListForPrompt();
     return p;
@@ -553,6 +553,14 @@ void AI_CHAT_PANEL::onSend()
     if( onPreProcess && onPreProcess( input ) )
         return;
 
+    // 先提取图片 Base64（必须在 ClearAll 之前！）
+    std::vector<wxString> images;
+    for( const auto& att : attachments )
+    {
+        if( att.type == AI_ATTACHMENT_TYPE::IMAGE && !att.base64Data.IsEmpty() )
+            images.push_back( att.base64Data );
+    }
+
     // 构建用户消息（包含附件预览）
     wxString userMsg = input;
     for( const auto& att : attachments )
@@ -565,14 +573,6 @@ void AI_CHAT_PANEL::onSend()
 
     addBubble( wxT("You"), userMsg );
     m_composer->ClearAll();
-
-    // 提取图片 Base64
-    std::vector<wxString> images;
-    for( const auto& att : attachments )
-    {
-        if( att.type == AI_ATTACHMENT_TYPE::IMAGE && !att.base64Data.IsEmpty() )
-            images.push_back( att.base64Data );
-    }
 
     if( !m_llm.isConfigured() )
     {
@@ -621,8 +621,8 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
     m_pending = aInput;
     m_partial.Clear();
 
-    // Set system prompt with context
-    wxString sp = buildPrompt();
+    // Set system prompt with context (retrieval keyed on the user's question)
+    wxString sp = buildPrompt( aInput );
     m_llm.setSystemPrompt( sp );
 
     bool hasImages = !aImages.empty();
@@ -668,10 +668,13 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
             req["model"] = model.ToStdString();
             req["max_tokens"] = 3000;
 
+            // Determine image format: use Anthropic format for Anthropic endpoints
+            bool useAnthropicImage = isAnthropic || ep.Lower().Contains( wxT("/anthropic/") );
+
             nlohmann::json content = nlohmann::json::array();
             for( auto& img : imgs )
             {
-                if( isAnthropic )
+                if( useAnthropicImage )
                 {
                     wxString raw = img.AfterFirst(',');
                     wxString media = img.BeforeFirst(',').Contains(wxT("png")) ? wxT("image/png") : wxT("image/jpeg");
@@ -684,17 +687,25 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
             }
             content.push_back( {{"type","text"},{"text",input.ToStdString()}} );
 
-            if( isAnthropic )
+            if( useAnthropicImage )
+            {
+                req["system"] = sp.ToStdString();
                 req["messages"] = { {{"role","user"},{"content",content}} };
+            }
             else
+            {
                 req["messages"] = { {{"role","system"},{"content",sp.ToStdString()}}, {{"role","user"},{"content",content}} };
+            }
 
             wxString body = wxString::FromUTF8(req.dump());
+
+            aiLog( wxString::Format( wxT("[IMG] Sending to %s, model=%s, images=%zu, body_size=%zu"),
+                    ep, model, imgs.size(), body.Length() ) );
 
             KICAD_CURL_EASY curl;
             curl.SetURL( ep.ToStdString() );
             curl.SetHeader( "Content-Type", "application/json" );
-            if( isAnthropic )
+            if( useAnthropicImage )
             {
                 curl.SetHeader( "x-api-key", ak.ToStdString() );
                 curl.SetHeader( "anthropic-version", "2023-06-01" );
@@ -717,14 +728,52 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
                 try
                 {
                     auto resp = nlohmann::json::parse( curl.GetBuffer() );
-                    if( isAnthropic && resp.contains("content") && resp["content"].is_array() )
+                    aiLog( wxT("[IMG] Response keys: ") + wxString::FromUTF8(resp.dump(2).substr(0, 500)) );
+                    
+                    if( useAnthropicImage && resp.contains("content") && resp["content"].is_array() )
                     {
                         for( auto& b : resp["content"] )
                             if( b.contains("text") ) { r = wxString::FromUTF8(b["text"].get<std::string>()); break; }
                     }
                     else if( resp.contains("choices") )
                     {
-                        r = wxString::FromUTF8(resp["choices"][0]["message"]["content"].get<std::string>());
+                        auto& msg = resp["choices"][0]["message"];
+                        if( msg.contains("content") )
+                        {
+                            if( msg["content"].is_string() )
+                            {
+                                r = wxString::FromUTF8(msg["content"].get<std::string>());
+                            }
+                            else if( msg["content"].is_array() )
+                            {
+                                // 多模态响应：content 是数组，提取所有 text 类型的内容
+                                wxString fullText;
+                                for( auto& part : msg["content"] )
+                                {
+                                    if( part.contains("type") && part["type"] == "text" && part.contains("text") )
+                                    {
+                                        if( !fullText.IsEmpty() )
+                                            fullText += wxT("\n");
+                                        fullText += wxString::FromUTF8(part["text"].get<std::string>());
+                                    }
+                                }
+                                r = fullText;
+                            }
+                        }
+                    }
+                    else if( resp.contains("response") )
+                    {
+                        r = wxString::FromUTF8(resp["response"].get<std::string>());
+                    }
+                    else if( resp.contains("content") )
+                    {
+                        if( resp["content"].is_string() )
+                            r = wxString::FromUTF8(resp["content"].get<std::string>());
+                        else if( resp["content"].is_array() )
+                        {
+                            for( auto& b : resp["content"] )
+                                if( b.contains("text") ) { r = wxString::FromUTF8(b["text"].get<std::string>()); break; }
+                        }
                     }
                 }
                 catch( const std::exception& e ) { r = wxString::Format(wxT("Parse error: %s"), wxString(e.what())); }
@@ -861,14 +910,15 @@ void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
         if( f.IsEmpty() && !m_llm.lastError().IsEmpty() )
             err = m_llm.lastError();
 
-        // 如果最后一个 AI 气泡是空的，填充错误消息
+        // 如果最后一个 AI 气泡是空的或显示 "...", 填充错误消息
         if( m_chatSizer && m_chatSizer->GetChildren().IsEmpty() == false )
         {
             wxSizerItem* lastItem = m_chatSizer->GetChildren().back();
             if( lastItem && lastItem->GetWindow() )
             {
                 AI_CHAT_BUBBLE* bubble = dynamic_cast<AI_CHAT_BUBBLE*>( lastItem->GetWindow() );
-                if( bubble && bubble->GetRole() == wxT( "AI" ) && bubble->GetMessage().IsEmpty() )
+                if( bubble && bubble->GetRole() == wxT( "AI" ) && 
+                    (bubble->GetMessage().IsEmpty() || bubble->GetMessage() == wxT("...")) )
                     bubble->SetMessage( err.IsEmpty() ? _( "无响应。" ) : err );
                 else if( !err.IsEmpty() )
                     addBubble( wxT( "AI" ), err );
@@ -882,6 +932,18 @@ void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
     else
     {
         m_llm.addAssistantMessage( f );
+
+        // 更新 UI 上的 AI 气泡（替换 "...")
+        if( m_chatSizer && m_chatSizer->GetChildren().IsEmpty() == false )
+        {
+            wxSizerItem* lastItem = m_chatSizer->GetChildren().back();
+            if( lastItem && lastItem->GetWindow() )
+            {
+                AI_CHAT_BUBBLE* bubble = dynamic_cast<AI_CHAT_BUBBLE*>( lastItem->GetWindow() );
+                if( bubble && bubble->GetRole() == wxT( "AI" ) && bubble->GetMessage() == wxT("...") )
+                    bubble->SetMessage( f );
+            }
+        }
     }
 
     // 更新布局

@@ -129,6 +129,6 @@ PANEL_AI_SIDEBAR::PANEL_AI_SIDEBAR( wxWindow* aParent, SCH_EDIT_FRAME* aFrame )
     auto* ms = new wxBoxSizer( wxVERTICAL );
     m_chat = new AI_CHAT_PANEL( this, &m_tools );
     m_chat->setTitle( _( "原理图助手" ) );
-    m_chat->setContextFn( [=]()->wxString{ return schCtx(aFrame); });
+    m_chat->setContextFn( [=](const wxString&)->wxString{ return schCtx(aFrame); });
     ms->Add( m_chat, 1, wxEXPAND ); SetSizer( ms );
 }

@@ -26,7 +26,7 @@ PANEL_AI_SIDEBAR::PANEL_AI_SIDEBAR( wxWindow* aParent, PCB_EDIT_FRAME* aFrame )
     auto* ms = new wxBoxSizer( wxVERTICAL );
     m_chat = new AI_CHAT_PANEL( this, &m_tools );
     m_chat->setTitle( _( "PCB 助手" ) );
-    m_chat->setContextFn( [=]()->wxString{
+    m_chat->setContextFn( [=](const wxString&)->wxString{
         if(!aFrame||!aFrame->GetBoard()) return _( "无PCB。" );
         return PcbGeom::buildSmartContext(aFrame->GetBoard(),3000); });
     ms->Add( m_chat, 1, wxEXPAND ); SetSizer( ms );

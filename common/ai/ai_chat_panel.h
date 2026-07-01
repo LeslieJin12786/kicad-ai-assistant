@@ -27,7 +27,7 @@ public:
     ~AI_CHAT_PANEL();
 
     void setSettings( const AI_SETTINGS& s );
-    void setContextFn( std::function<wxString()> aFn ) { m_getCtx=aFn; }
+    void setContextFn( std::function<wxString(const wxString&)> aFn ) { m_getCtx=aFn; }
     void setTitle( const wxString& t );
     void appendMsg( const wxString& aRole, const wxString& aMsg );
     void showWelcome();
@@ -58,7 +58,7 @@ private:
     void onTemplateBtn(wxCommandEvent&);
 
     void sendToLlm( const wxString& aInput, const std::vector<wxString>& aImages={} );
-    wxString buildPrompt() const;
+    wxString buildPrompt( const wxString& aInput ) const;
     void setThinking( bool b );
     void addBubble( const wxString& aRole, const wxString& aMsg );
     void initUI();
@@ -67,7 +67,7 @@ private:
     wxString m_title, m_sysCtx;
     AI_SETTINGS m_settings; AI_API_CLIENT m_llm;
     AI_TOOL_EXECUTOR* m_tools;
-    std::function<wxString()> m_getCtx;
+    std::function<wxString(const wxString&)> m_getCtx;
     bool m_busy;
 
     // Streaming & Interrupt
