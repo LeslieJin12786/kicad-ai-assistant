@@ -80,7 +80,7 @@ function onStreamEnd(text){
 // ---- C++ 实现 ----
 AI_CHAT_WEBVIEW::AI_CHAT_WEBVIEW( wxWindow* parent )
     : WEBVIEW_PANEL( parent, wxID_ANY, wxDefaultPosition, wxSize(400,550) ),
-      m_busy(false), m_ok(false), m_w(nullptr)
+      m_busy(false), m_ok(false), m_cancelled(false), m_w(nullptr)
 {
     m_cfg = ai_settings_load();
     m_llm.setSettings( m_cfg );
@@ -104,7 +104,15 @@ AI_CHAT_WEBVIEW::AI_CHAT_WEBVIEW( wxWindow* parent )
 }
 
 AI_CHAT_WEBVIEW::~AI_CHAT_WEBVIEW()
-{ if(m_w&&m_w->joinable()){m_w->detach();delete m_w;} }
+{
+    m_cancelled = true;
+    if( m_w )
+    {
+        if( m_w->joinable() )
+            m_w->detach();
+        delete m_w;
+    }
+}
 
 void AI_CHAT_WEBVIEW::onLoaded(wxWebViewEvent&)
 {
@@ -207,10 +215,11 @@ void AI_CHAT_WEBVIEW::sendToLlm( const wxString& text )
     wxString ak = m_cfg.apiKey;
     std::mutex& mx = m_mx;
     wxString& buf = m_buf;
-    AI_CHAT_WEBVIEW* self = this;
+    std::atomic<bool>& cancelled = m_cancelled;
+    wxWeakRef<AI_CHAT_WEBVIEW> selfRef( this );
 
     m_timer.Start( 60 );
-    m_w = new std::thread( [ep,ak,body,isAnt,&mx,&buf,self]()
+    m_w = new std::thread( [ep,ak,body,isAnt,&mx,&buf,&cancelled,selfRef]()
     {
         KICAD_CURL_EASY c;
         c.SetURL( ep.ToStdString() );
@@ -228,7 +237,7 @@ void AI_CHAT_WEBVIEW::sendToLlm( const wxString& text )
         if( c.Perform() == 0 && c.GetResponseStatusCode() == 200 )
         {
             wxString raw = wxString::FromUTF8( c.GetBuffer() ), ln;
-            for( size_t i = 0; i < raw.Length(); i++ )
+            for( size_t i = 0; i < raw.Length() && !cancelled; i++ )
             {
                 ln += raw[i];
                 if( raw[i] == '\n' )
@@ -278,8 +287,12 @@ void AI_CHAT_WEBVIEW::sendToLlm( const wxString& text )
             r = wxString::Format( wxT("API错误 HTTP %ld"), c.GetResponseStatusCode() );
         }
 
-        auto* ev = new wxThreadEvent( AIWV_DONE );
-        ev->SetString( r );
-        wxQueueEvent( self, ev );
+        // Only queue event if the dialog is still alive
+        if( AI_CHAT_WEBVIEW* self = selfRef.get() )
+        {
+            auto* ev = new wxThreadEvent( AIWV_DONE );
+            ev->SetString( r );
+            wxQueueEvent( self, ev );
+        }
     } );
 }

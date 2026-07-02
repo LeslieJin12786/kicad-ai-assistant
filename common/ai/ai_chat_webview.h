@@ -2,6 +2,7 @@
 #pragma once
 #include "ai_api_client.h"
 #include "ai_settings.h"
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include <widgets/webview_panel.h>
@@ -22,12 +23,13 @@ private:
     void onDone(wxThreadEvent&);
     void sendToLlm( const wxString& text );
 
-    AI_SETTINGS   m_cfg;
-    AI_API_CLIENT m_llm;
-    wxString      m_ctx;
-    bool          m_busy, m_ok;
-    wxTimer       m_timer;
-    std::thread*  m_w;
-    wxString      m_buf;
-    std::mutex    m_mx;
+    AI_SETTINGS         m_cfg;
+    AI_API_CLIENT       m_llm;
+    wxString            m_ctx;
+    bool                m_busy, m_ok;
+    std::atomic<bool>   m_cancelled;
+    wxTimer             m_timer;
+    std::thread*        m_w;
+    wxString            m_buf;
+    std::mutex          m_mx;
 };

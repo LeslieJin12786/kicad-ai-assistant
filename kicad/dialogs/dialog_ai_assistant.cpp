@@ -12,6 +12,11 @@ DIALOG_AI_ASSISTANT::DIALOG_AI_ASSISTANT( wxWindow* parent, const wxString& info
     s->Add( m_chat, 1, wxEXPAND );
     SetSizer( s );
 
-    // Modeless: destroy on close (ShowModal not used)
-    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt ) { Destroy(); } );
+    // Modeless: hide first then deferred destroy to avoid Edge WebView2 deadlock
+    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
+    {
+        evt.Veto();  // Prevent default Destroy() from running inline
+        Hide();
+        CallAfter( [this]() { Destroy(); } );
+    } );
 }
