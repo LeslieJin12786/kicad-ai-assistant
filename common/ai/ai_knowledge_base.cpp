@@ -203,8 +203,9 @@ bool AI_KNOWLEDGE_BASE::extractFileText( const wxString& aPath, wxString* aOutTe
                         wxString pageText;
                         if( of.ReadAll(&pageText) && !pageText.IsEmpty() )
                             ocrText += pageText + wxT("\n\n");
-                        wxRemoveFile(outTxt);
+                        of.Close();  // 先释放句柄,否则 Windows 拒绝删除(error 32)
                     }
+                    wxRemoveFile(outTxt);
                 }
 
                 // Cleanup page images + temp dir
