@@ -18,6 +18,21 @@ wxDEFINE_EVENT( AI_INPUT_SEND, wxCommandEvent );
 wxDEFINE_EVENT( AI_INPUT_INTERRUPT, wxCommandEvent );
 wxDEFINE_EVENT( AI_INPUT_MODEL_CHANGED, wxCommandEvent );
 
+// Aspect-preserving preview for chat-bubble display, computed from the original
+// (undownscaled) image before it gets rescaled further down to a 36x36 icon.
+static wxBitmap makePreviewBitmap( const wxImage& aSrc, int aMaxDim = 240 )
+{
+    wxImage preview = aSrc;
+    int     w       = aSrc.GetWidth();
+    int     h       = aSrc.GetHeight();
+    double  scale   = wxMin( 1.0, (double) aMaxDim / wxMax( w, h ) );
+
+    if( scale < 1.0 )
+        preview.Rescale( (int) ( w * scale ), (int) ( h * scale ), wxIMAGE_QUALITY_HIGH );
+
+    return wxBitmap( preview );
+}
+
 // ===== 配色方案 =====
 static const wxColour C_BG( 255, 255, 255 );
 static const wxColour C_INPUT_BG( 250, 250, 250 );
@@ -187,10 +202,11 @@ bool AI_ATTACHMENT_AREA::AddFile( const wxString& aFilePath )
         att.mimeType = AI_IMAGE::getMimeType( aFilePath );
         att.base64Data = AI_IMAGE::imageToBase64DataUrl( aFilePath, 1024 );  // 发送用尺寸
 
-        // 加载缩略图
+        // 加载预览图 + 缩略图（预览图先算，避免对同一张图重复解码）
         wxImage img( aFilePath );
         if( img.IsOk() )
         {
+            att.previewBitmap = makePreviewBitmap( img );
             img.Rescale( 36, 36, wxIMAGE_QUALITY_HIGH );
             att.thumbnail = wxBitmap( img );
         }
@@ -254,7 +270,8 @@ bool AI_ATTACHMENT_AREA::AddImage( const wxImage& aImage, const wxString& aName 
     // 创建 Base64（用于发送）
     att.base64Data = AI_IMAGE::imageToBase64DataUrl( tmpPath, 1024 );
 
-    // 缩略图
+    // 预览图 + 缩略图
+    att.previewBitmap = makePreviewBitmap( aImage );
     wxImage thumb = aImage;
     thumb.Rescale( 36, 36, wxIMAGE_QUALITY_HIGH );
     att.thumbnail = wxBitmap( thumb );

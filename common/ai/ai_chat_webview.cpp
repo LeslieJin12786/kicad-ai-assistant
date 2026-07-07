@@ -232,55 +232,74 @@ void AI_CHAT_WEBVIEW::sendToLlm( const wxString& text )
         }
         c.SetPostFields( body.ToStdString() );
         c.SetTimeout( 180 );
+        c.SetStallTimeout( 10, 30 );
 
         wxString r;
-        if( c.Perform() == 0 && c.GetResponseStatusCode() == 200 )
+        std::string lineBuf;  // raw bytes; split on '\n' before UTF-8 decoding so a
+                               // multi-byte character split across chunks isn't corrupted
+
+        auto processLine = [&]( const wxString& t )
         {
-            wxString raw = wxString::FromUTF8( c.GetBuffer() ), ln;
-            for( size_t i = 0; i < raw.Length() && !cancelled; i++ )
+            if( isAnt )
             {
-                ln += raw[i];
-                if( raw[i] == '\n' )
+                // Anthropic SSE: data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"..."}}
+                if( t.StartsWith( wxT("data: ") ) )
                 {
-                    wxString t = ln.Strip( wxString::both );
-                    if( isAnt )
-                    {
-                        // Anthropic SSE: data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"..."}}
-                        if( t.StartsWith( wxT("data: ") ) )
+                    try {
+                        auto j = nlohmann::json::parse( t.Mid(6).ToStdString() );
+                        if( j.value("type","") == "content_block_delta" &&
+                            j.contains("delta") && j["delta"].value("type","") == "text_delta" )
                         {
-                            try {
-                                auto j = nlohmann::json::parse( t.Mid(6).ToStdString() );
-                                if( j.value("type","") == "content_block_delta" &&
-                                    j.contains("delta") && j["delta"].value("type","") == "text_delta" )
-                                {
-                                    wxString txt = wxString::FromUTF8( j["delta"]["text"].get<std::string>() );
-                                    r += txt;
-                                    { std::lock_guard<std::mutex> lk(mx); buf += txt; }
-                                }
-                            } catch(...) {}
+                            wxString txt = wxString::FromUTF8( j["delta"]["text"].get<std::string>() );
+                            r += txt;
+                            { std::lock_guard<std::mutex> lk(mx); buf += txt; }
                         }
-                    }
-                    else
-                    {
-                        // OpenAI SSE: data: {"choices":[{"delta":{"content":"..."}}]}
-                        if( t.StartsWith( wxT("data: ") ) && t != wxT("data: [DONE]") )
-                        {
-                            try {
-                                auto j = nlohmann::json::parse( t.Mid(6).ToStdString() );
-                                if( j.contains("choices") && !j["choices"].empty() &&
-                                    j["choices"][0].contains("delta") &&
-                                    j["choices"][0]["delta"].contains("content") )
-                                {
-                                    wxString txt = wxString::FromUTF8( j["choices"][0]["delta"]["content"].get<std::string>() );
-                                    r += txt;
-                                    { std::lock_guard<std::mutex> lk(mx); buf += txt; }
-                                }
-                            } catch(...) {}
-                        }
-                    }
-                    ln.Clear();
+                    } catch(...) {}
                 }
             }
+            else
+            {
+                // OpenAI SSE: data: {"choices":[{"delta":{"content":"..."}}]}
+                if( t.StartsWith( wxT("data: ") ) && t != wxT("data: [DONE]") )
+                {
+                    try {
+                        auto j = nlohmann::json::parse( t.Mid(6).ToStdString() );
+                        if( j.contains("choices") && !j["choices"].empty() &&
+                            j["choices"][0].contains("delta") &&
+                            j["choices"][0]["delta"].contains("content") )
+                        {
+                            wxString txt = wxString::FromUTF8( j["choices"][0]["delta"]["content"].get<std::string>() );
+                            r += txt;
+                            { std::lock_guard<std::mutex> lk(mx); buf += txt; }
+                        }
+                    } catch(...) {}
+                }
+            }
+        };
+
+        c.SetChunkCallback( [&]( const std::string& chunk )
+        {
+            if( cancelled || c.GetResponseStatusCode() != 200 )
+                return;
+
+            lineBuf.append( chunk );
+
+            size_t pos;
+            while( ( pos = lineBuf.find( '\n' ) ) != std::string::npos )
+            {
+                wxString t = wxString::FromUTF8( lineBuf.substr( 0, pos ) ).Strip( wxString::both );
+                lineBuf.erase( 0, pos + 1 );
+                processLine( t );
+            }
+        } );
+
+        int cr = c.Perform();
+
+        if( cr == 0 && c.GetResponseStatusCode() == 200 )
+        {
+            // Flush a trailing line that never got a terminating '\n'.
+            if( !cancelled && !lineBuf.empty() )
+                processLine( wxString::FromUTF8( lineBuf ).Strip( wxString::both ) );
         }
         else
         {

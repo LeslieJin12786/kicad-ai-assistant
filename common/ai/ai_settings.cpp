@@ -3,6 +3,7 @@
  */
 #include "ai_settings.h"
 #include <nlohmann/json.hpp>
+#include <wx/checkbox.h>
 #include <wx/dialog.h>
 #include <wx/choice.h>
 #include <wx/file.h>
@@ -52,6 +53,8 @@ AI_SETTINGS ai_settings_load()
     try
     {
         nlohmann::json j = nlohmann::json::parse( content.ToStdString() );
+
+        s.kbPersistMemory = j.value( "kb_persist_memory", true );
 
         // New multi-profile format
         if( j.contains( "profiles" ) && j["profiles"].is_array() )
@@ -109,6 +112,7 @@ void ai_settings_save( const AI_SETTINGS& aSettings )
     j["profiles"]         = profs;
     j["default_profile"]  = aSettings.defaultProfile;
     j["vision_profile"]   = aSettings.visionProfile;
+    j["kb_persist_memory"] = aSettings.kbPersistMemory;
 
     // Also save legacy fields for backward compatibility
     if( !aSettings.profiles.empty() )
@@ -148,7 +152,8 @@ int ai_resolve_profile( const AI_SETTINGS& aSettings, bool aHasImages )
 }
 
 
-bool ai_settings_show_dialog( wxWindow* aParent, AI_SETTINGS& aSettings )
+bool ai_settings_show_dialog( wxWindow* aParent, AI_SETTINGS& aSettings,
+                              bool aShowKnowledgeBaseOption )
 {
     wxDialog dlg( aParent, wxID_ANY, _( "AI API 设置" ), wxDefaultPosition,
                   wxSize( 580, 680 ), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER );
@@ -228,6 +233,15 @@ bool ai_settings_show_dialog( wxWindow* aParent, AI_SETTINGS& aSettings )
     scrolled->FitInside();
     sz->Add( scrolled, 1, wxEXPAND | wxLEFT | wxRIGHT, 12 );
 
+    wxCheckBox* kbPersistCb = nullptr;
+    if( aShowKnowledgeBaseOption )
+    {
+        kbPersistCb = new wxCheckBox( &dlg, wxID_ANY,
+                _( "长期保留知识库内容（关闭对话框后仍保留，否则自动清除）" ) );
+        kbPersistCb->SetValue( aSettings.kbPersistMemory );
+        sz->Add( kbPersistCb, 0, wxLEFT | wxRIGHT | wxTOP, 12 );
+    }
+
     // Buttons
     wxBoxSizer* btnSz = new wxBoxSizer( wxHORIZONTAL );
     btnSz->AddStretchSpacer();
@@ -261,6 +275,9 @@ bool ai_settings_show_dialog( wxWindow* aParent, AI_SETTINGS& aSettings )
                 break;
             }
         }
+
+        if( kbPersistCb )
+            aSettings.kbPersistMemory = kbPersistCb->GetValue();
 
         ai_settings_save( aSettings );
         return true;

@@ -68,7 +68,9 @@ public:
     /// Blocking API call, returns response text (empty on error, m_lastError set)
     wxString callBlocking( const wxString& aUserMessage );
 
-    /// Streaming API call with chunk callback (called from a worker thread)
+    /// Streaming API call with chunk callback. Blocks the calling thread until the
+    /// request completes; callers are expected to invoke this from their own worker
+    /// thread. Does not modify history -- callers add the user/assistant messages.
     /// aChunkCallback receives incremental text chunks
     /// aDoneCallback receives the full final text
     bool callStreaming( const wxString&                              aUserMessage,

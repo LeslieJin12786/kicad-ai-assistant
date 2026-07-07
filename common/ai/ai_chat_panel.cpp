@@ -158,9 +158,10 @@ class AI_CHAT_BUBBLE;
 class AI_CHAT_BUBBLE : public wxPanel
 {
 public:
-    AI_CHAT_BUBBLE( wxWindow* aParent, const wxString& aRole, const wxString& aMsg )
+    AI_CHAT_BUBBLE( wxWindow* aParent, const wxString& aRole, const wxString& aMsg,
+                    const std::vector<wxBitmap>& aImages = {} )
         : wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxFULL_REPAINT_ON_RESIZE ),
-          m_role( aRole ), m_msg( aMsg )
+          m_role( aRole ), m_msg( aMsg ), m_images( aImages )
     {
         SetBackgroundStyle( wxBG_STYLE_PAINT );
         Bind( wxEVT_PAINT, &AI_CHAT_BUBBLE::OnPaint, this );
@@ -171,13 +172,23 @@ public:
         SetMinSize( wxSize( -1, 80 ) );
     }
 
+    /// Recalculates height/layout every call -- needed for correctness (the bubble's
+    /// window must resize to fit growing text, or OnPaint's content gets clipped).
+    /// Callers that already know a broader Layout()/FitInside() pass will follow
+    /// (e.g. AI_CHAT_PANEL::onTimer) can skip the parent Layout() below via
+    /// SetMessageNoLayout() to avoid doing it twice per tick.
     void SetMessage( const wxString& aMsg )
+    {
+        SetMessageNoLayout( aMsg );
+        if( GetParent() && GetParent()->GetSizer() )
+            GetParent()->GetSizer()->Layout();
+    }
+
+    void SetMessageNoLayout( const wxString& aMsg )
     {
         m_msg = aMsg;
         RecalcHeight();
         Refresh();
-        if( GetParent() && GetParent()->GetSizer() )
-            GetParent()->GetSizer()->Layout();
     }
 
     wxString GetMessage() const { return m_msg; }
@@ -229,11 +240,31 @@ private:
         return r;
     }
 
+    // Total height of the stacked image row (0 if no images), including the gap
+    // before the text content that follows.
+    int ImagesHeight( int aMaxW ) const
+    {
+        if( m_images.empty() )
+            return 0;
+
+        int h = 0;
+        for( const auto& bmp : m_images )
+        {
+            if( !bmp.IsOk() )
+                continue;
+            int iw = bmp.GetWidth(), ih = bmp.GetHeight();
+            if( iw > aMaxW && iw > 0 )
+                ih = ih * aMaxW / iw;
+            h += ih + 6;
+        }
+        return h;
+    }
+
     void RecalcHeight()
     {
         wxClientDC dc(this);
         auto els = parseMarkdown(m_msg);
-        int maxW = MaxW(), pad=10, h=0;
+        int maxW = MaxW(), pad=10, h=ImagesHeight(maxW-pad*2);
         for( auto& el: els )
         {
             h += TopPad(el.type);
@@ -273,7 +304,8 @@ private:
 
         // Bubble
         auto els = parseMarkdown(m_msg);
-        int ch=0;
+        int imgH = ImagesHeight(maxW-pad*2);
+        int ch=imgH;
         for( auto& el: els )
         {
             ch+=TopPad(el.type);
@@ -286,8 +318,26 @@ private:
         dc.SetBrush(wxBrush(bg));
         dc.DrawRoundedRectangle(bx,by,maxW,bh,8);
 
+        // Images (stacked above the text content, if any)
+        int iy=by+pad;
+        for( const auto& bmp: m_images )
+        {
+            if( !bmp.IsOk() ) continue;
+            int iw=bmp.GetWidth(), ih=bmp.GetHeight(), drawW=iw, drawH=ih, drawMaxW=maxW-pad*2;
+            if( iw>drawMaxW && iw>0 ) { drawH=ih*drawMaxW/iw; drawW=drawMaxW; }
+            wxBitmap toDraw=bmp;
+            if( drawW!=iw || drawH!=ih )
+            {
+                wxImage scaled=bmp.ConvertToImage();
+                scaled.Rescale(drawW,drawH,wxIMAGE_QUALITY_HIGH);
+                toDraw=wxBitmap(scaled);
+            }
+            dc.DrawBitmap(toDraw,bx+pad,iy,true);
+            iy+=drawH+6;
+        }
+
         // Content
-        int cy=by+pad;
+        int cy=by+pad+imgH;
         for( auto& el: els )
         {
             cy+=TopPad(el.type);
@@ -328,6 +378,7 @@ private:
 
     wxString m_role, m_msg, m_time;
     bool     m_isUser;
+    std::vector<wxBitmap> m_images;
 };
 
 AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, AI_TOOL_EXECUTOR* aTools )
@@ -342,7 +393,28 @@ AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, AI_TOOL_EXECUTOR* aTools )
 }
 
 AI_CHAT_PANEL::~AI_CHAT_PANEL()
-{ if(m_worker&&m_worker->joinable()){m_worker->detach();delete m_worker;} }
+{
+    stopStreaming();
+}
+
+void AI_CHAT_PANEL::stopStreaming()
+{
+    m_interrupted = true;
+    m_timer.Stop();
+
+    if( m_worker )
+    {
+        // Detach rather than join: the worker may be blocked inside a network call
+        // for up to the request timeout, and joining here would hang the UI thread
+        // (including Destroy() on close). The worker's callbacks use a wxWeakRef
+        // back to this panel, so they safely no-op if we're destroyed before it
+        // finishes. Matches the pattern already used by AI_CHAT_WEBVIEW.
+        if( m_worker->joinable() )
+            m_worker->detach();
+        delete m_worker;
+        m_worker = nullptr;
+    }
+}
 
 void AI_CHAT_PANEL::initUI()
 {
@@ -429,11 +501,12 @@ void AI_CHAT_PANEL::showWelcome()
     addBubble( wxT("AI"), w );
 }
 
-void AI_CHAT_PANEL::addBubble( const wxString& aRole, const wxString& aMsg )
+void AI_CHAT_PANEL::addBubble( const wxString& aRole, const wxString& aMsg,
+                                const std::vector<wxBitmap>& aImages )
 {
     if( !m_chatView || !m_chatSizer ) return;
 
-    AI_CHAT_BUBBLE* bubble = new AI_CHAT_BUBBLE( m_chatView, aRole, aMsg );
+    AI_CHAT_BUBBLE* bubble = new AI_CHAT_BUBBLE( m_chatView, aRole, aMsg, aImages );
     m_chatSizer->Add( bubble, 0, wxEXPAND | wxLEFT | wxRIGHT, 8 );
     m_chatSizer->Layout();
     m_chatView->FitInside();
@@ -485,20 +558,17 @@ void AI_CHAT_PANEL::onTemplateBtn(wxCommandEvent&)
 
 void AI_CHAT_PANEL::onSettingsBtn(wxCommandEvent&)
 {
-    if(ai_settings_show_dialog(this,m_settings)){ m_llm.setSettings(m_settings); addBubble(wxT("AI"),_( "设置已更新。")); }
+    if(ai_settings_show_dialog(this,m_settings,m_hasKnowledgeBase)){ m_llm.setSettings(m_settings); addBubble(wxT("AI"),_( "设置已更新。")); }
     if(onSettings) onSettings();
 }
 
 void AI_CHAT_PANEL::clearAll()
 {
-    // Stop any ongoing streaming
-    if( m_busy )
-    {
-        m_timer.Stop();
-        m_interrupted = true;
-        m_busy = false;
-        setThinking( false );
-    }
+    // Stop and join any ongoing streaming worker before touching m_partial/m_llm below --
+    // both are read/written from the worker thread while it runs.
+    stopStreaming();
+    m_busy = false;
+    setThinking( false );
 
     // Clear all bubbles from sizer
     if( m_chatSizer )
@@ -561,17 +631,24 @@ void AI_CHAT_PANEL::onSend()
             images.push_back( att.base64Data );
     }
 
-    // 构建用户消息（包含附件预览）
+    // 构建用户消息（包含附件预览）+ 收集图片预览位图供气泡显示
     wxString userMsg = input;
+    std::vector<wxBitmap> previews;
     for( const auto& att : attachments )
     {
         if( att.type == AI_ATTACHMENT_TYPE::IMAGE )
+        {
             userMsg += wxT( "\n[图片: " ) + att.fileName + wxT( "]" );
+            if( att.previewBitmap.IsOk() )
+                previews.push_back( att.previewBitmap );
+        }
         else
+        {
             userMsg += wxT( "\n[文件: " ) + att.fileName + wxT( "]" );
+        }
     }
 
-    addBubble( wxT("You"), userMsg );
+    addBubble( wxT("You"), userMsg, previews );
     m_composer->ClearAll();
 
     if( !m_llm.isConfigured() )
@@ -586,17 +663,7 @@ void AI_CHAT_PANEL::onSend()
 
 void AI_CHAT_PANEL::onInterrupt()
 {
-    m_interrupted = true;
-    m_timer.Stop();
-
-    // 等待 worker 线程结束
-    if( m_worker )
-    {
-        if( m_worker->joinable() )
-            m_worker->join();
-        delete m_worker;
-        m_worker = nullptr;
-    }
+    stopStreaming();
 
     setThinking( false );
     addBubble( wxT("AI"), _( "已中断。" ) );
@@ -655,10 +722,9 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
         addBubble( wxT("AI"), wxT("...") );
         std::vector<wxString> imgs = aImages;
         wxString input = aInput;
-        AI_API_CLIENT* llm = &m_llm;
-        wxWindow* h = this;
+        wxWeakRef<AI_CHAT_PANEL> selfRef( this );
 
-        m_worker = new std::thread( [ep, ak, model, imgs, input, llm, h, sp]()
+        m_worker = new std::thread( [ep, ak, model, imgs, input, selfRef, sp]()
         {
             // Build multimodal request manually
             AI_SETTINGS s; s.endpoint=ep; s.apiKey=ak; s.model=model;
@@ -788,9 +854,12 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
                                       wxString::FromUTF8(curl.GetBuffer()).Left(300) );
             }
 
-            auto* ev = new wxThreadEvent(AI_CHAT_DONE);
-            ev->SetString(r);
-            wxQueueEvent(h, ev);
+            if( AI_CHAT_PANEL* self = selfRef.get() )
+            {
+                auto* ev = new wxThreadEvent(AI_CHAT_DONE);
+                ev->SetString(r);
+                wxQueueEvent(self, ev);
+            }
         } );
         return;
     }
@@ -800,25 +869,35 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
     addBubble( wxT( "AI" ), wxEmptyString );
     m_timer.Start( 60 );
 
-    AI_API_CLIENT* llm = &m_llm;
+    // Copy the client by value so the worker's callStreaming() call doesn't dereference
+    // a pointer to this panel's member after the panel may already be destroyed (the
+    // worker is detached, not joined, on shutdown -- see stopStreaming()).
+    AI_API_CLIENT llmCopy = m_llm;
     std::mutex& mx = m_mutex;
-    wxWindow* h = this;
+    wxWeakRef<AI_CHAT_PANEL> selfRef( this );
 
-    m_worker = new std::thread( [llm, aInput, &mx, pr_ptr=&m_partial, h]()
+    m_worker = new std::thread( [llmCopy, aInput, &mx, pr_ptr=&m_partial, selfRef]() mutable
     {
-        llm->callStreaming( aInput,
-            // chunk callback - called from worker thread
-            [pr_ptr, &mx]( const wxString& chunk )
+        llmCopy.callStreaming( aInput,
+            // chunk callback - called from worker thread. Guard with selfRef: if the
+            // panel was destroyed (worker is detached, not joined, on shutdown), mx/
+            // pr_ptr point at destroyed members and must not be touched.
+            [pr_ptr, &mx, selfRef]( const wxString& chunk )
             {
+                if( !selfRef.get() )
+                    return;
                 std::lock_guard<std::mutex> lk(mx);
                 *pr_ptr += chunk;
             },
-            // done callback - post event to UI thread
-            [h]( const wxString& full )
+            // done callback - post event to UI thread, only if the panel still exists
+            [selfRef]( const wxString& full )
             {
-                auto* ev = new wxThreadEvent(AI_CHAT_DONE);
-                ev->SetString(full);
-                wxQueueEvent(h, ev);
+                if( AI_CHAT_PANEL* self = selfRef.get() )
+                {
+                    auto* ev = new wxThreadEvent(AI_CHAT_DONE);
+                    ev->SetString(full);
+                    wxQueueEvent(self, ev);
+                }
             }
         );
     } );
@@ -839,6 +918,20 @@ void AI_CHAT_PANEL::onTimer(wxTimerEvent&)
         m_partial.Clear();
     }
 
+    // Was the view already pinned to the bottom before this update? If the user
+    // scrolled up to read earlier messages, don't yank them back down.
+    bool wasAtBottom = true;
+    if( m_chatView )
+    {
+        int vx, vy, ux, uy;
+        m_chatView->GetViewStart( &vx, &vy );
+        m_chatView->GetScrollPixelsPerUnit( &ux, &uy );
+        int curY = uy > 0 ? vy * uy : 0;
+        int viewH = m_chatView->GetClientSize().y;
+        int totalH = m_chatSizer ? m_chatSizer->GetMinSize().y : 0;
+        wasAtBottom = ( curY + viewH >= totalH - 20 );
+    }
+
     // 获取最后一个 AI 气泡并更新
     if( m_chatSizer && m_chatSizer->GetChildren().IsEmpty() == false )
     {
@@ -849,11 +942,18 @@ void AI_CHAT_PANEL::onTimer(wxTimerEvent&)
             if( bubble && bubble->GetRole() == wxT( "AI" ) )
             {
                 wxString cur = bubble->GetMessage();
-                bubble->SetMessage( cur + n );
+                // NoLayout: the Layout()/FitInside() pass below already covers the
+                // whole sizer, so doing it a second time inside SetMessage() would
+                // be redundant work on every 60ms tick.
+                bubble->SetMessageNoLayout( cur + n );
                 m_chatSizer->Layout();
                 m_chatView->FitInside();
-                int vy = m_chatSizer->GetMinSize().y;
-                m_chatView->Scroll( 0, vy );
+
+                if( wasAtBottom )
+                {
+                    int vy = m_chatSizer->GetMinSize().y;
+                    m_chatView->Scroll( 0, vy );
+                }
             }
         }
     }
@@ -931,6 +1031,7 @@ void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
     }
     else
     {
+        m_llm.addUserMessage( m_pending );
         m_llm.addAssistantMessage( f );
 
         // 更新 UI 上的 AI 气泡（替换 "...")

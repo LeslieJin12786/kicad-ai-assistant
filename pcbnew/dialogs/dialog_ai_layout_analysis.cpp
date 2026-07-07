@@ -41,7 +41,7 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     auto* kb=new wxButton(this,wxID_ANY,_("知识库"));kb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onKnowledge,this);bs->Add(kb,0,wxRIGHT,10);
     auto* sb=new wxButton(this,wxID_ANY,_("设置"));sb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onSettings,this);bs->Add(sb,0,wxRIGHT,10);
     auto* cb=new wxButton(this,wxID_ANY,_("清空对话"));cb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onClear,this);bs->Add(cb,0,wxRIGHT,10);
-    auto* cl=new wxButton(this,wxID_CLOSE,_("关闭"));cl->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){Destroy();});bs->Add(cl,0);
+    auto* cl=new wxButton(this,wxID_CLOSE,_("关闭"));cl->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){Close();});bs->Add(cl,0);
     ms->Add(bs,0,wxALIGN_CENTER_HORIZONTAL|wxBOTTOM,10);
     m_sendBtn->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onSend,this);
     m_input->Bind(wxEVT_TEXT_ENTER,&DIALOG_AI_LAYOUT_ANALYSIS::onEnter,this);
@@ -49,19 +49,37 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     Bind(PCB_STREAM_DONE,&DIALOG_AI_LAYOUT_ANALYSIS::onStreamDone,this);
     wxString kd=wxStandardPaths::Get().GetUserConfigDir()+wxT("\\kicad\\knowledge");
     m_kb.loadFromDirectory(kd);
-    // Modeless: destroy on close (ShowModal not used)
-    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt ) { Destroy(); } );
+    // Modeless: hide + defer Destroy() to avoid deadlocking a still-running
+    // streaming worker thread (see stopStreaming pattern in AI_CHAT_WEBVIEW).
+    Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
+    {
+        evt.Veto();
+        Hide();
+        m_cancelled = true;
+        m_timer.Stop();
+        if( !m_s.kbPersistMemory ) { m_kb.clear(); AI_KNOWLEDGE_BASE::clearDiskCache(); }
+        CallAfter( [this]() { Destroy(); } );
+    } );
 
     SetSizer(ms);Layout();m_input->SetFocus();finishDialogSettings();
 }
 DIALOG_AI_LAYOUT_ANALYSIS::~DIALOG_AI_LAYOUT_ANALYSIS()
-{ if(m_worker&&m_worker->joinable()){m_worker->detach();delete m_worker;} }
+{
+    m_cancelled = true;
+    m_timer.Stop();
+    if( m_worker && m_worker->joinable() )
+    {
+        m_worker->detach();
+        delete m_worker;
+        m_worker = nullptr;
+    }
+}
 void DIALOG_AI_LAYOUT_ANALYSIS::append(const wxString& r,const wxString& m)
 { m_display->AppendText(wxString::Format(wxT("%s> %s\n\n"),r,m)); }
 void DIALOG_AI_LAYOUT_ANALYSIS::onSettings(wxCommandEvent&)
-{ if(ai_settings_show_dialog(this,m_s)){m_llm.setSettings(m_s);m_llm.clearHistory();append(_("AI"),_("设置已更新。"));} }
+{ if(ai_settings_show_dialog(this,m_s,true)){m_llm.setSettings(m_s);m_llm.clearHistory();append(_("AI"),_("设置已更新。"));} }
 void DIALOG_AI_LAYOUT_ANALYSIS::onClear(wxCommandEvent&)
-{ m_llm.clearHistory();m_display->Clear();append(_("AI"),_("对话已清空。")); }
+{ m_llm.clearHistory();m_kb.clear();m_display->Clear();append(_("AI"),_("对话已清空。")); }
 void DIALOG_AI_LAYOUT_ANALYSIS::onLoad(wxCommandEvent&)
 { if(!m_frame||!m_frame->GetBoard()){append(_("AI"),_("请先打开PCB文件。"));return;}
     m_board=m_frame->GetBoard(); m_display->AppendText(wxString::Format(
@@ -145,23 +163,33 @@ void DIALOG_AI_LAYOUT_ANALYSIS::sendToLlm(const wxString& aInput)
     nlohmann::json req;req["model"]=m_s.model.ToStdString();req["temperature"]=0.3;req["max_tokens"]=3000;req["stream"]=true;
     req["messages"]={{{"role","system"},{"content",sp.ToStdString()}},{{"role","user"},{"content",aInput.ToStdString()}}};
     wxString body=wxString::FromUTF8(req.dump()),ep=m_s.endpoint,ak=m_s.apiKey;
-    std::mutex& mx=m_mutex;wxString& pr=m_partial;wxWindow* h=this;
+    std::mutex& mx=m_mutex;wxString& pr=m_partial;std::atomic<bool>& cancelled=m_cancelled;
+    wxWeakRef<DIALOG_AI_LAYOUT_ANALYSIS> selfRef(this);
     m_display->AppendText(wxT("AI> "));m_sendBtn->Enable(false);m_input->Enable(false);m_timer.Start(60);
-    m_worker=new std::thread([ep,ak,body,&mx,&pr,h](){
+    m_worker=new std::thread([ep,ak,body,&mx,&pr,&cancelled,selfRef](){
         KICAD_CURL_EASY curl;curl.SetURL(ep.ToStdString());curl.SetHeader("Content-Type","application/json");
-        curl.SetHeader("Authorization","Bearer "+ak.ToStdString());curl.SetPostFields(body.ToStdString());curl.SetTimeout(180);
-        wxString r; int cr=curl.Perform();
+        curl.SetHeader("Authorization","Bearer "+ak.ToStdString());curl.SetPostFields(body.ToStdString());
+        curl.SetTimeout(180);curl.SetStallTimeout(10,30);
+        wxString r; std::string lineBuf;
+        auto processLine=[&](const wxString& t){
+            if(t.StartsWith(wxT("data: "))&&t!=wxT("data: [DONE]"))try{
+                auto c=nlohmann::json::parse(t.Mid(6).ToStdString());
+                if(c.contains("choices")&&!c["choices"].empty()&&c["choices"][0].contains("delta")&&c["choices"][0]["delta"].contains("content"))
+                {wxString txt=wxString::FromUTF8(c["choices"][0]["delta"]["content"].get<std::string>());r+=txt;{std::lock_guard<std::mutex> lk(mx);pr+=txt;}}
+            }catch(...){} };
+        curl.SetChunkCallback([&](const std::string& chunk){
+            if(cancelled||curl.GetResponseStatusCode()!=200)return;
+            lineBuf.append(chunk);
+            size_t pos;
+            while((pos=lineBuf.find('\n'))!=std::string::npos){
+                wxString t=wxString::FromUTF8(lineBuf.substr(0,pos)).Strip(wxString::both);
+                lineBuf.erase(0,pos+1);processLine(t);} });
+        int cr=curl.Perform();
         if(cr==0&&curl.GetResponseStatusCode()==200){
-            wxString buf=wxString::FromUTF8(curl.GetBuffer()),line;
-            for(size_t i=0;i<buf.Length();i++){line+=buf[i];if(buf[i]=='\n'){wxString t=line.Strip(wxString::both);
-                if(t.StartsWith(wxT("data: "))&&t!=wxT("data: [DONE]"))try{
-                    auto c=nlohmann::json::parse(t.Mid(6).ToStdString());
-                    if(c.contains("choices")&&!c["choices"].empty()&&c["choices"][0].contains("delta")&&c["choices"][0]["delta"].contains("content"))
-                    {wxString txt=wxString::FromUTF8(c["choices"][0]["delta"]["content"].get<std::string>());r+=txt;{std::lock_guard<std::mutex> lk(mx);pr+=txt;}}
-                }catch(...){} line.Clear();}}
+            if(!cancelled&&!lineBuf.empty())processLine(wxString::FromUTF8(lineBuf).Strip(wxString::both));
         } else if(cr!=0){ r=_("CURL错误: ")+wxString::FromUTF8(curl.GetErrorText(cr)); {std::lock_guard<std::mutex> lk(mx);pr=r;}
         } else { long hc=curl.GetResponseStatusCode(); r=hc>0?wxString::Format(_("API错误 HTTP %ld"),hc):_("网络超时。"); {std::lock_guard<std::mutex> lk(mx);pr=r;} }
-        auto* ev=new wxThreadEvent(PCB_STREAM_DONE);ev->SetString(r);wxQueueEvent(h,ev);});
+        if(DIALOG_AI_LAYOUT_ANALYSIS* self=selfRef.get()){auto* ev=new wxThreadEvent(PCB_STREAM_DONE);ev->SetString(r);wxQueueEvent(self,ev);}});
 }
 void DIALOG_AI_LAYOUT_ANALYSIS::onSend(wxCommandEvent&)
 {

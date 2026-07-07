@@ -13,6 +13,7 @@
 #include <wx/dir.h>
 #include <wx/filedlg.h>
 #include <wx/file.h>
+#include <wx/filefn.h>
 #include <wx/filename.h>
 #include <wx/log.h>
 #include <wx/stdpaths.h>
@@ -515,6 +516,17 @@ int AI_KNOWLEDGE_BASE::loadFromDirectory( const wxString& aDir )
     for( const wxString& p : files )
         addFile( p, nullptr );
     return (int)m_chunks.size();
+}
+
+
+void AI_KNOWLEDGE_BASE::clearDiskCache()
+{
+    wxString dir = getDefaultDir();
+    wxArrayString files;
+    wxDir::GetAllFiles( dir, &files, wxT("*.txt"), wxDIR_FILES );
+    wxDir::GetAllFiles( dir, &files, wxT("*.md"),  wxDIR_FILES );
+    for( const wxString& f : files )
+        wxRemoveFile( f );
 }
 
 

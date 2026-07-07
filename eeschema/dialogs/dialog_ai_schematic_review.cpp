@@ -79,7 +79,7 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     closeBtn->SetBackgroundColour( wxColour( 230, 230, 230 ) );
     closeBtn->SetForegroundColour( wxColour( 30, 30, 30 ) );
     closeBtn->Bind( wxEVT_BUTTON,
-        [this]( wxCommandEvent& ) { Destroy(); } );
+        [this]( wxCommandEvent& ) { Close(); } );
     row1->Add( closeBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8 );
 
     ts->Add( row1, 0, wxEXPAND | wxTOP | wxBOTTOM, 6 );
@@ -97,6 +97,7 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     // === 聊天面板 ===
     m_chatPanel = new AI_CHAT_PANEL( this );
     m_chatPanel->hideHeader();
+    m_chatPanel->setHasKnowledgeBase( true );
 
     m_chatPanel->setContextFn(
         [this]( const wxString& aQuery ) -> wxString { return systemPrompt( aQuery ); } );
@@ -120,10 +121,21 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     m_loaded = true;
     updateStats();
 
-    // Modeless: destroy on close (ShowModal not used)
+    // Modeless: hide + defer Destroy() to avoid deadlocking a still-running
+    // streaming worker thread inside m_chatPanel.
     Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
     {
-        Destroy();  // hides window + schedules deletion
+        evt.Veto();
+        Hide();
+
+        if( !m_chatPanel->getSettings().kbPersistMemory )
+        {
+            m_kb.clear();
+            AI_KNOWLEDGE_BASE::clearDiskCache();
+        }
+
+        m_chatPanel->onBeforeDestroy();
+        CallAfter( [this]() { Destroy(); } );
     } );
 
     // Modeless: clear the KIWAY blocking-dialog flag so tools remain interactive
@@ -138,6 +150,7 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
 
 DIALOG_AI_SCHEMATIC_REVIEW::~DIALOG_AI_SCHEMATIC_REVIEW()
 {
+    m_chatPanel->onBeforeDestroy();
 }
 
 
@@ -230,7 +243,7 @@ void DIALOG_AI_SCHEMATIC_REVIEW::onKnowledge( wxCommandEvent& )
 void DIALOG_AI_SCHEMATIC_REVIEW::onSettings( wxCommandEvent& )
 {
     AI_SETTINGS s = ai_settings_load();
-    if( ai_settings_show_dialog( this, s ) )
+    if( ai_settings_show_dialog( this, s, true ) )
     {
         m_chatPanel->setSettings( s );
         m_chatPanel->appendMsg( wxT( "AI" ), _( "设置已更新。" ) );
@@ -241,6 +254,7 @@ void DIALOG_AI_SCHEMATIC_REVIEW::onSettings( wxCommandEvent& )
 void DIALOG_AI_SCHEMATIC_REVIEW::onClear( wxCommandEvent& )
 {
     m_chatPanel->clearAll();
+    m_kb.clear();
 }
 
 

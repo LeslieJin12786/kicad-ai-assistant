@@ -5,12 +5,14 @@
 #include <ai/ai_review_templates.h>
 #include <ai/ai_settings.h>
 #include <dialog_shim.h>
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include <vector>
 #include <wx/event.h>
 #include <wx/string.h>
 #include <wx/timer.h>
+#include <wx/weakref.h>
 class PCB_EDIT_FRAME; class BOARD; class wxButton; class wxTextCtrl;
 wxDECLARE_EVENT(PCB_STREAM_DONE,wxThreadEvent);
 
@@ -26,6 +28,7 @@ private:
     wxString cmdHelp() const,cmdSummary() const,cmdFind(const wxString&) const,cmdNet(const wxString&) const;
     AI_SETTINGS m_s;AI_API_CLIENT m_llm;AI_KNOWLEDGE_BASE m_kb;wxArrayString m_templates;
     wxTimer m_timer;std::thread* m_worker;bool m_busy;wxString m_partial,m_pending;std::mutex m_mutex;
+    std::atomic<bool> m_cancelled{false};
     wxTextCtrl *m_display,*m_input;wxButton *m_loadBtn,*m_sendBtn;
     PCB_EDIT_FRAME* m_frame;BOARD* m_board;bool m_loaded;
 };

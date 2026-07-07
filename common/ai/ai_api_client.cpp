@@ -414,12 +414,11 @@ bool AI_API_CLIENT::callStreaming(
                              m_settings.endpoint, m_settings.model,
                              isAnthropic ? wxT( "Anthropic" ) : wxT( "OpenAI" ) ) );
 
-    // Capture values for the worker thread
+    // Callers already run callStreaming() on their own worker thread, so this
+    // runs synchronously on the caller's thread rather than spawning another.
     wxString endpoint = m_settings.endpoint;
     wxString apiKey   = m_settings.apiKey;
 
-    std::thread worker( [this, aUserMessage, aChunkCallback, aDoneCallback,
-                         endpoint, apiKey, isAnthropic]()
     {
         KICAD_CURL_EASY curl;
         curl.SetURL( endpoint.ToStdString() );
@@ -440,7 +439,49 @@ bool AI_API_CLIENT::callStreaming(
 
         curl.SetPostFields( body.ToStdString() );
         curl.SetTimeout( 180 );
+        curl.SetStallTimeout( 10, 30 );
         curl.SetHeader( "Accept", "text/event-stream" );
+
+        wxString fullResponse;
+        int formatDetected = 0; // 0=auto, 1=Anthropic, 2=OpenAI
+        std::string lineBuf;    // raw bytes; split on '\n' before UTF-8 decoding so a
+                                 // multi-byte character split across chunks is never corrupted
+        bool sawSSELine = false;
+
+        // Incrementally parse SSE "data: " lines as bytes arrive, instead of waiting
+        // for Perform() to return -- this is what actually makes streaming visible to
+        // the user during long responses, rather than everything appearing at once
+        // right before "done" fires.
+        curl.SetChunkCallback( [&]( const std::string& chunk )
+        {
+            // Mirrors the previous post-hoc "result==0 && httpCode==200" gate: don't
+            // interpret an error response body as streamed assistant text. Headers
+            // (and therefore the status code) are available before any body bytes are.
+            if( curl.GetResponseStatusCode() != 200 )
+                return;
+
+            lineBuf.append( chunk );
+
+            size_t pos;
+            while( ( pos = lineBuf.find( '\n' ) ) != std::string::npos )
+            {
+                wxString line = wxString::FromUTF8( lineBuf.substr( 0, pos ) );
+                lineBuf.erase( 0, pos + 1 );
+
+                wxString trimmed = line.Strip( wxString::trailing );
+
+                if( trimmed.IsEmpty() || trimmed.StartsWith( wxT( "event: " ) ) )
+                    continue;
+
+                if( trimmed.StartsWith( wxT( "data: " ) ) )
+                {
+                    sawSSELine = true;
+                    wxString jsonStr = trimmed.Mid( 6 );
+                    formatDetected = processSSEDataLine(
+                            jsonStr, fullResponse, aChunkCallback, formatDetected );
+                }
+            }
+        } );
 
         aiLog( wxT( "Performing CURL..." ) );
         int result = curl.Perform();
@@ -451,79 +492,59 @@ bool AI_API_CLIENT::callStreaming(
         aiLog( wxString::Format( wxT( "CURL done: result=%d http=%d bufSize=%zu" ),
                                  result, httpCode, rawBuffer.size() ) );
 
-        wxString fullResponse;
-        int formatDetected = 0; // 0=auto, 1=Anthropic, 2=OpenAI
-
-        if( result == 0 && httpCode == 200 && !rawBuffer.empty() )
+        // Flush a trailing line that never got a terminating '\n' -- otherwise the
+        // last chunk of a response is silently dropped.
+        if( result == 0 && httpCode == 200 && !lineBuf.empty() )
         {
-            // Parse the entire buffer as SSE or plain JSON
-            wxString bufStr = wxString::FromUTF8( rawBuffer );
+            wxString trimmed = wxString::FromUTF8( lineBuf ).Strip( wxString::trailing );
 
-            // Check if it's SSE format (contains "data: " lines)
-            if( bufStr.Contains( wxT( "data: " ) ) )
+            if( !trimmed.IsEmpty() && trimmed.StartsWith( wxT( "data: " ) ) )
             {
-                aiLog( wxT( "Parsing as SSE format" ) );
-
-                // Split by \n and process each line
-                wxStringTokenizer tokenizer( bufStr, wxT( "\n" ) );
-                while( tokenizer.HasMoreTokens() )
-                {
-                    wxString line = tokenizer.GetNextToken();
-                    wxString trimmed = line.Strip( wxString::trailing );
-
-                    // Skip empty lines and event: lines
-                    if( trimmed.IsEmpty() || trimmed.StartsWith( wxT( "event: " ) ) )
-                        continue;
-
-                    // Process data: lines
-                    if( trimmed.StartsWith( wxT( "data: " ) ) )
-                    {
-                        wxString jsonStr = trimmed.Mid( 6 );
-                        formatDetected = processSSEDataLine(
-                                jsonStr, fullResponse, aChunkCallback,
-                                formatDetected );
-                    }
-                }
+                sawSSELine = true;
+                formatDetected = processSSEDataLine(
+                        trimmed.Mid( 6 ), fullResponse, aChunkCallback, formatDetected );
             }
-            else
+        }
+
+        if( result == 0 && httpCode == 200 && !rawBuffer.empty() && !sawSSELine )
+        {
+            // Server ignored "stream": true and returned a single JSON blob instead
+            // of SSE -- fall back to parsing the complete buffer.
+            aiLog( wxT( "Parsing as plain JSON" ) );
+
+            try
             {
-                // Not SSE - try parsing as plain JSON
-                aiLog( wxT( "Parsing as plain JSON" ) );
+                nlohmann::json response = nlohmann::json::parse( rawBuffer );
 
-                try
+                // Try Anthropic format
+                if( response.contains( "content" )
+                    && response["content"].is_array() )
                 {
-                    nlohmann::json response = nlohmann::json::parse( rawBuffer );
-
-                    // Try Anthropic format
-                    if( response.contains( "content" )
-                        && response["content"].is_array() )
+                    formatDetected = 1;
+                    for( const auto& block : response["content"] )
                     {
-                        formatDetected = 1;
-                        for( const auto& block : response["content"] )
+                        if( block.contains( "text" ) )
                         {
-                            if( block.contains( "text" ) )
-                            {
-                                fullResponse = wxString::FromUTF8(
-                                        block["text"].get<std::string>() );
-                                break;
-                            }
+                            fullResponse = wxString::FromUTF8(
+                                    block["text"].get<std::string>() );
+                            break;
                         }
                     }
-                    // Try OpenAI format
-                    else if( response.contains( "choices" )
-                             && !response["choices"].empty() )
-                    {
-                        formatDetected = 2;
-                        fullResponse = wxString::FromUTF8(
-                                response["choices"][0]["message"]["content"]
-                                        .get<std::string>() );
-                    }
                 }
-                catch( const std::exception& e )
+                // Try OpenAI format
+                else if( response.contains( "choices" )
+                         && !response["choices"].empty() )
                 {
-                    aiLog( wxString::Format( wxT( "JSON parse err: %s" ),
-                                             wxString( e.what() ) ) );
+                    formatDetected = 2;
+                    fullResponse = wxString::FromUTF8(
+                            response["choices"][0]["message"]["content"]
+                                    .get<std::string>() );
                 }
+            }
+            catch( const std::exception& e )
+            {
+                aiLog( wxString::Format( wxT( "JSON parse err: %s" ),
+                                         wxString( e.what() ) ) );
             }
         }
         else if( result != 0 )
@@ -551,16 +572,9 @@ bool AI_API_CLIENT::callStreaming(
             aiLog( wxT( "Raw buffer: " ) + wxString::FromUTF8( rawBuffer ).Left( 500 ) );
         }
 
-        if( !fullResponse.IsEmpty() )
-        {
-            addUserMessage( aUserMessage );
-            addAssistantMessage( fullResponse );
-        }
-
         if( aDoneCallback )
             aDoneCallback( fullResponse );
-    } );
+    }
 
-    worker.detach();
     return true;
 }

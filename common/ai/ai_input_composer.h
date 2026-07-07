@@ -36,7 +36,8 @@ struct AI_ATTACHMENT
     wxString mimeType;       // MIME 类型
     size_t   fileSize = 0;   // 文件大小 bytes
     wxString base64Data;     // Base64 编码（图片发送用）
-    wxBitmap thumbnail;      // 缩略图（卡片显示用）
+    wxBitmap thumbnail;      // 缩略图（卡片显示用，36x36）
+    wxBitmap previewBitmap;  // 较大预览图（聊天气泡显示用，最大 240px）
 };
 
 wxDECLARE_EVENT( AI_INPUT_SEND, wxCommandEvent );

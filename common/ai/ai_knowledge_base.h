@@ -41,6 +41,9 @@ public:
     static wxString getDefaultDir();
     static wxString extractPdfText( const wxString& aPath );
 
+    /// Delete all cached knowledge files from disk (scoped to getDefaultDir() only).
+    static void clearDiskCache();
+
 private:
     std::vector<KB_CHUNK> m_chunks;
     wxString m_knowledgeDir;

@@ -9,6 +9,7 @@
 #include <vector>
 #include <wx/panel.h>
 #include <wx/timer.h>
+#include <wx/weakref.h>
 
 class wxButton;
 class wxChoice;
@@ -27,6 +28,11 @@ public:
     ~AI_CHAT_PANEL();
 
     void setSettings( const AI_SETTINGS& s );
+    const AI_SETTINGS& getSettings() const { return m_settings; }
+
+    /// Call when the owning dialog has its own AI_KNOWLEDGE_BASE, so the
+    /// Settings dialog shows the knowledge-base persistence checkbox.
+    void setHasKnowledgeBase( bool aHas ) { m_hasKnowledgeBase = aHas; }
     void setContextFn( std::function<wxString(const wxString&)> aFn ) { m_getCtx=aFn; }
     void setTitle( const wxString& t );
     void appendMsg( const wxString& aRole, const wxString& aMsg );
@@ -34,6 +40,10 @@ public:
 
     /// Clear all: display, LLM history, context, images, streaming buffer
     void clearAll();
+
+    /// Must be called before the panel is destroyed (e.g. from the owning
+    /// dialog's close handler) to stop any in-flight streaming worker.
+    void onBeforeDestroy() { stopStreaming(); }
 
     /// Hide the built-in header bar (when parent provides its own toolbar)
     void hideHeader();
@@ -57,10 +67,15 @@ private:
     void onClearBtn(wxCommandEvent&);
     void onTemplateBtn(wxCommandEvent&);
 
+    /// Interrupt any in-flight streaming worker, stop the timer, and join+delete it.
+    /// Shared by the destructor, clearAll(), and onInterrupt().
+    void stopStreaming();
+
     void sendToLlm( const wxString& aInput, const std::vector<wxString>& aImages={} );
     wxString buildPrompt( const wxString& aInput ) const;
     void setThinking( bool b );
-    void addBubble( const wxString& aRole, const wxString& aMsg );
+    void addBubble( const wxString& aRole, const wxString& aMsg,
+                    const std::vector<wxBitmap>& aImages={} );
     void initUI();
 
     // Props
@@ -69,6 +84,7 @@ private:
     AI_TOOL_EXECUTOR* m_tools;
     std::function<wxString(const wxString&)> m_getCtx;
     bool m_busy;
+    bool m_hasKnowledgeBase = false;
 
     // Streaming & Interrupt
     wxTimer m_timer; std::thread* m_worker;
