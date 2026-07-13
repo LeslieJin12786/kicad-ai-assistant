@@ -976,6 +976,12 @@ int KICAD_MANAGER_CONTROL::ShowPluginManager( const TOOL_EVENT& aEvent )
 
 int KICAD_MANAGER_CONTROL::ShowAiAssistant( const TOOL_EVENT& aEvent )
 {
+    // KiCad 管理器 AI 助手已禁用 — Edge WebView2 关闭时 COM 清理会死锁主线程。
+    // 请使用 PCB 编辑器或原理图编辑器的 AI 助手（基于 AI_CHAT_PANEL，无 WebView2）。
+    wxLogTrace( "ai", "KiCad manager AI assistant is disabled. Use PCB/Schematic AI assistant instead." );
+    return 0;
+
+    /*
     wxString projectInfo;
 
     if( m_frame->IsProjectActive() )
@@ -993,19 +999,15 @@ int KICAD_MANAGER_CONTROL::ShowAiAssistant( const TOOL_EVENT& aEvent )
 
     if( m_aiAssistant )
     {
+        m_aiAssistant->Show( true );
         m_aiAssistant->Raise();
         return 0;
     }
 
     m_aiAssistant = new DIALOG_AI_ASSISTANT( m_frame, projectInfo );
-
-    m_aiAssistant->Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& )
-    {
-        m_aiAssistant = nullptr;
-    } );
-
     m_aiAssistant->Show( true );
     return 0;
+    */
 }
 
 

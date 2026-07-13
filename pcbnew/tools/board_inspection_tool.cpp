@@ -163,19 +163,13 @@ int BOARD_INSPECTION_TOOL::AiLayoutAnalysis( const TOOL_EVENT& aEvent )
 
     if( m_aiLayoutAnalysis )
     {
+        m_aiLayoutAnalysis->Show( true );
         m_aiLayoutAnalysis->Raise();
         return 0;
     }
 
     m_aiLayoutAnalysis = new DIALOG_AI_LAYOUT_ANALYSIS( m_frame );
-
-    m_aiLayoutAnalysis->Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& )
-    {
-        m_aiLayoutAnalysis = nullptr;
-    } );
-
     m_aiLayoutAnalysis->Show( true );
-
     return 0;
 }
 

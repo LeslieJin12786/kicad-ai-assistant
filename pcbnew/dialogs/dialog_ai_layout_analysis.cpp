@@ -41,7 +41,7 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     auto* kb=new wxButton(this,wxID_ANY,_("知识库"));kb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onKnowledge,this);bs->Add(kb,0,wxRIGHT,10);
     auto* sb=new wxButton(this,wxID_ANY,_("设置"));sb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onSettings,this);bs->Add(sb,0,wxRIGHT,10);
     auto* cb=new wxButton(this,wxID_ANY,_("清空对话"));cb->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onClear,this);bs->Add(cb,0,wxRIGHT,10);
-    auto* cl=new wxButton(this,wxID_CLOSE,_("关闭"));cl->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){Close();});bs->Add(cl,0);
+    auto* cl=new wxButton(this,wxID_ANY,_("关闭"));cl->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){doClose();});bs->Add(cl,0);
     ms->Add(bs,0,wxALIGN_CENTER_HORIZONTAL|wxBOTTOM,10);
     m_sendBtn->Bind(wxEVT_BUTTON,&DIALOG_AI_LAYOUT_ANALYSIS::onSend,this);
     m_input->Bind(wxEVT_TEXT_ENTER,&DIALOG_AI_LAYOUT_ANALYSIS::onEnter,this);
@@ -49,20 +49,31 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     Bind(PCB_STREAM_DONE,&DIALOG_AI_LAYOUT_ANALYSIS::onStreamDone,this);
     wxString kd=wxStandardPaths::Get().GetUserConfigDir()+wxT("\\kicad\\knowledge");
     m_kb.loadFromDirectory(kd);
-    // Modeless: hide + defer Destroy() to avoid deadlocking a still-running
-    // streaming worker thread (see stopStreaming pattern in AI_CHAT_WEBVIEW).
+
+    // Replace DIALOG_SHIM's default close handler — both the X button and the
+    // "关闭" button now go through doClose() which hides without destroying.
+    disableCloseHandler();
     Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
     {
         evt.Veto();
-        Hide();
-        m_cancelled = true;
-        m_timer.Stop();
-        if( !m_s.kbPersistMemory ) { m_kb.clear(); AI_KNOWLEDGE_BASE::clearDiskCache(); }
-        CallAfter( [this]() { Destroy(); } );
+        doClose();
     } );
 
     SetSizer(ms);Layout();m_input->SetFocus();finishDialogSettings();
 }
+
+void DIALOG_AI_LAYOUT_ANALYSIS::doClose()
+{
+    SaveControlState();
+    m_cancelled = true;
+    m_timer.Stop();
+    if( !m_s.kbPersistMemory ) { m_kb.clear(); AI_KNOWLEDGE_BASE::clearDiskCache(); }
+
+    // Use wxDialog::Show(false) directly — bypass DIALOG_SHIM::Show which has
+    // extra side-effects that can interfere with hiding during event processing.
+    wxDialog::Show( false );
+}
+
 DIALOG_AI_LAYOUT_ANALYSIS::~DIALOG_AI_LAYOUT_ANALYSIS()
 {
     m_cancelled = true;

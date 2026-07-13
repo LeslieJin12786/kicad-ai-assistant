@@ -49,6 +49,7 @@ private:
     void onSettings( wxCommandEvent& );
     void onClear( wxCommandEvent& );
 
+    void doClose();
     bool preprocessInput( const wxString& aInput );
     wxString buildContext() const;
     wxString systemPrompt( const wxString& aQuery ) const;

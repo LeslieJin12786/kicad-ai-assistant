@@ -74,12 +74,12 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     row1->Add( makeBtn( _( "清空" ), &DIALOG_AI_SCHEMATIC_REVIEW::onClear ),
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
 
-    auto* closeBtn = new wxButton( toolbar, wxID_CLOSE, _( "关闭" ),
+    auto* closeBtn = new wxButton( toolbar, wxID_ANY, _( "关闭" ),
                                    wxDefaultPosition, wxSize( 50, 28 ) );
     closeBtn->SetBackgroundColour( wxColour( 230, 230, 230 ) );
     closeBtn->SetForegroundColour( wxColour( 30, 30, 30 ) );
     closeBtn->Bind( wxEVT_BUTTON,
-        [this]( wxCommandEvent& ) { Close(); } );
+        [this]( wxCommandEvent& ) { doClose(); } );
     row1->Add( closeBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8 );
 
     ts->Add( row1, 0, wxEXPAND | wxTOP | wxBOTTOM, 6 );
@@ -121,21 +121,13 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     m_loaded = true;
     updateStats();
 
-    // Modeless: hide + defer Destroy() to avoid deadlocking a still-running
-    // streaming worker thread inside m_chatPanel.
+    // Replace DIALOG_SHIM's default close handler — both the X button and the
+    // "关闭" button now go through doClose() which hides without destroying.
+    disableCloseHandler();
     Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
     {
         evt.Veto();
-        Hide();
-
-        if( !m_chatPanel->getSettings().kbPersistMemory )
-        {
-            m_kb.clear();
-            AI_KNOWLEDGE_BASE::clearDiskCache();
-        }
-
-        m_chatPanel->onBeforeDestroy();
-        CallAfter( [this]() { Destroy(); } );
+        doClose();
     } );
 
     // Modeless: clear the KIWAY blocking-dialog flag so tools remain interactive
@@ -145,6 +137,24 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     SetSizer( ms );
     Layout();
     finishDialogSettings();
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::doClose()
+{
+    SaveControlState();
+
+    if( !m_chatPanel->getSettings().kbPersistMemory )
+    {
+        m_kb.clear();
+        AI_KNOWLEDGE_BASE::clearDiskCache();
+    }
+
+    m_chatPanel->onBeforeDestroy();
+
+    // Use wxDialog::Show(false) directly — bypass DIALOG_SHIM::Show which has
+    // extra side-effects that can interfere with hiding during event processing.
+    wxDialog::Show( false );
 }
 
 

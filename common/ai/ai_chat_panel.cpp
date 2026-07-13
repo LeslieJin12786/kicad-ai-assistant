@@ -140,16 +140,32 @@ static std::vector<MDElement> parseMarkdown( const wxString& input )
     return elements;
 }
 
-// ===== 配色方案 (亮色主题) =====
-static const wxColour C_BG( 255, 255, 255 );         // 白色背景
-static const wxColour C_HEADER( 245, 245, 245 );      // 顶栏浅灰
-static const wxColour C_USER_BUBBLE( 220, 236, 245 ); // 用户气泡 (浅蓝)
-static const wxColour C_AI_BUBBLE( 245, 245, 245 );   // AI 气泡 (浅灰)
-static const wxColour C_TEXT( 30, 30, 30 );            // 主文字 (深黑)
-static const wxColour C_SUBTLE( 120, 120, 120 );      // 辅助文字
-static const wxColour C_BORDER( 200, 200, 200 );       // 边框
-static const wxColour C_ACCENT( 66, 133, 244 );        // 强调色 (蓝)
-static const wxColour C_BUTTON( 230, 230, 230 );       // 按钮
+// ===== 现代配色方案 =====
+static const wxColour C_BG( 248, 250, 252 );           // #F8FAFC 背景
+static const wxColour C_HEADER( 255, 255, 255 );        // #FFFFFF 顶栏
+static const wxColour C_HEADER_SHADOW( 226, 232, 240 ); // #E2E8F0 顶栏分隔
+static const wxColour C_USER_BUBBLE( 79, 70, 229 );     // #4F46E5 用户气泡靛蓝
+static const wxColour C_USER_BUBBLE_HOVER( 67, 56, 202 ); // #4338CA 悬停
+static const wxColour C_AI_BUBBLE( 255, 255, 255 );     // #FFFFFF AI气泡
+static const wxColour C_AI_BUBBLE_BORDER( 226, 232, 240 ); // #E2E8F0 AI气泡边框
+static const wxColour C_TEXT( 30, 41, 59 );             // #1E293B 主文字
+static const wxColour C_TEXT_SUBTLE( 100, 116, 139 );   // #64748B 辅助文字
+static const wxColour C_TEXT_MUTED( 148, 163, 184 );    // #94A3B8 弱化文字
+static const wxColour C_TEXT_WHITE( 255, 255, 255 );    // #FFFFFF 白色文字
+static const wxColour C_BORDER( 226, 232, 240 );        // #E2E8F0 边框
+static const wxColour C_ACCENT( 79, 70, 229 );          // #4F46E5 强调色
+static const wxColour C_ACCENT_HOVER( 67, 56, 202 );    // #4338CA 悬停
+static const wxColour C_BUTTON( 241, 245, 249 );        // #F1F5F9 次按钮
+static const wxColour C_BUTTON_HOVER( 226, 232, 240 );  // #E2E8F0 次按钮悬停
+static const wxColour C_AVATAR_AI( 99, 102, 241 );      // #6366F1 AI头像
+static const wxColour C_AVATAR_USER( 59, 130, 246 );    // #3B82F6 用户头像
+static const wxColour C_TIME( 148, 163, 184 );          // #94A3B8 时间戳
+static const wxColour C_ERROR( 239, 68, 68 );           // #EF4444 错误
+static const wxColour C_SUCCESS( 16, 185, 129 );        // #10B981 成功
+
+// 阴影模拟色（无alpha通道的安全方案）
+static const wxColour C_SHADOW_LIGHT( 241, 245, 249 );  // 浅阴影
+static const wxColour C_SHADOW_USER( 199, 196, 234 );   // 用户气泡阴影
 
 // Forward declaration
 class AI_CHAT_BUBBLE;
@@ -161,7 +177,7 @@ public:
     AI_CHAT_BUBBLE( wxWindow* aParent, const wxString& aRole, const wxString& aMsg,
                     const std::vector<wxBitmap>& aImages = {} )
         : wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxFULL_REPAINT_ON_RESIZE ),
-          m_role( aRole ), m_msg( aMsg ), m_images( aImages )
+          m_role( aRole ), m_msg( aMsg ), m_images( aImages ), m_highlightFrames( 4 )
     {
         SetBackgroundStyle( wxBG_STYLE_PAINT );
         Bind( wxEVT_PAINT, &AI_CHAT_BUBBLE::OnPaint, this );
@@ -283,26 +299,25 @@ private:
     {
         wxAutoBufferedPaintDC dc(this);
         dc.Clear();
-        int w = GetClientSize().x, av=28, mar=10, pad=10;
+        int w = GetClientSize().x, av=32, mar=12, pad=14;
         int maxW = MaxW();
-        wxColour bg = m_isUser?C_USER_BUBBLE:C_AI_BUBBLE;
-        wxColour fg = C_TEXT;
-        wxColour hd = m_isUser?C_TEXT:wxColour(30,30,30);
-        int bx = m_isUser? w-mar-maxW: mar+av+8, by=8;
+        int bx = m_isUser? w-mar-maxW: mar+av+10, by=10;
 
-        // Avatar
-        int ax=m_isUser?w-mar-av:mar, ay=8;
-        wxColour avBg = m_isUser?C_ACCENT:wxColour(52,168,83);
+        // === Avatar ===
+        int ax=m_isUser?w-mar-av:mar, ay=10;
+        wxColour avBg = m_isUser?C_AVATAR_USER:C_AVATAR_AI;
+        // 头像圆形背景
         dc.SetBrush(wxBrush(avBg));
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.DrawCircle(ax+av/2,ay+av/2,av/2);
-        dc.SetTextForeground(*wxWHITE);
-        dc.SetFont(GetFont(10,true));
-        wxString avTxt = m_isUser?wxT("You"):wxT("AI");
+        dc.SetPen(wxPen(C_HEADER, 2));
+        dc.DrawCircle(ax+av/2, ay+av/2, av/2);
+        // 头像图标
+        dc.SetTextForeground(C_TEXT_WHITE);
+        dc.SetFont(wxFont(14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL));
+        wxString avTxt = m_isUser?wxT("\U0001F464"):wxT("\U0001F916"); // 👤 / 🤖
         int aw,ah; dc.GetTextExtent(avTxt,&aw,&ah);
-        dc.DrawText(avTxt,ax+(av-aw)/2,ay+(av-ah)/2);
+        dc.DrawText(avTxt, ax+(av-aw)/2, ay+(av-ah)/2);
 
-        // Bubble
+        // === Calculate content height ===
         auto els = parseMarkdown(m_msg);
         int imgH = ImagesHeight(maxW-pad*2);
         int ch=imgH;
@@ -314,11 +329,53 @@ private:
             auto lines = Wrap(dc,el.text,maxW-pad*2);
             ch+=(int)lines.GetCount()*LineH(el.type);
         }
-        int bh=wxMax(ch+pad*2,av+8);
-        dc.SetBrush(wxBrush(bg));
-        dc.DrawRoundedRectangle(bx,by,maxW,bh,8);
+        int bh=wxMax(ch+pad*2, av);
 
-        // Images (stacked above the text content, if any)
+        // === Bubble Shadow ===
+        if( m_isUser )
+        {
+            // 用户气泡阴影：偏移2px
+            dc.SetBrush(wxBrush(C_SHADOW_USER));
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.DrawRoundedRectangle(bx+2, by+2, maxW, bh, 16);
+        }
+        else
+        {
+            // AI气泡阴影：偏移1px
+            dc.SetBrush(wxBrush(C_SHADOW_LIGHT));
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.DrawRoundedRectangle(bx+1, by+1, maxW, bh, 16);
+        }
+
+        // === Bubble Background ===
+        wxColour bg = m_isUser?C_USER_BUBBLE:C_AI_BUBBLE;
+
+        // 新气泡高亮效果
+        if( m_highlightFrames > 0 )
+        {
+            int boost = m_highlightFrames * 8;
+            bg = wxColour(
+                wxMin( 255, bg.Red() + boost ),
+                wxMin( 255, bg.Green() + boost ),
+                wxMin( 255, bg.Blue() + boost )
+            );
+            m_highlightFrames--;
+            if( m_highlightFrames == 0 )
+                CallAfter( [this]() { Refresh(); } );
+        }
+
+        dc.SetBrush(wxBrush(bg));
+        if( m_isUser )
+        {
+            dc.SetPen(*wxTRANSPARENT_PEN);
+        }
+        else
+        {
+            dc.SetPen(wxPen(C_AI_BUBBLE_BORDER, 1));
+        }
+        dc.DrawRoundedRectangle(bx, by, maxW, bh, 16);
+
+        // === Images ===
         int iy=by+pad;
         for( const auto& bmp: m_images )
         {
@@ -332,18 +389,19 @@ private:
                 scaled.Rescale(drawW,drawH,wxIMAGE_QUALITY_HIGH);
                 toDraw=wxBitmap(scaled);
             }
-            dc.DrawBitmap(toDraw,bx+pad,iy,true);
+            // 图片圆角裁剪效果（通过绘制圆角矩形再贴图）
+            dc.DrawBitmap(toDraw, bx+pad, iy, true);
             iy+=drawH+6;
         }
 
-        // Content
+        // === Content ===
         int cy=by+pad+imgH;
         for( auto& el: els )
         {
             cy+=TopPad(el.type);
             if( el.type==MDType::BLANK ) {cy+=6;continue;}
             int ex=bx+pad, lh=LineH(el.type);
-            wxColour lfg = IsHead(el.type)?hd:fg;
+            wxColour lfg = IsHead(el.type)? (m_isUser?C_TEXT_WHITE:C_TEXT) : (m_isUser?C_TEXT_WHITE:C_TEXT);
             if( el.type==MDType::BULLET )
             {
                 int tw,th; dc.GetTextExtent(wxT("\u2022 "),&tw,&th);
@@ -369,15 +427,16 @@ private:
             }
         }
 
-        // Time
-        dc.SetTextForeground(wxColour(150,150,150));
+        // === Time Stamp ===
+        dc.SetTextForeground(C_TIME);
         dc.SetFont(GetFont(8));
         int tw,th; dc.GetTextExtent(m_time,&tw,&th);
-        dc.DrawText(m_time, m_isUser?w-mar-tw:mar+av+8, by+bh+2);
+        dc.DrawText(m_time, m_isUser?w-mar-tw:mar+av+10, by+bh+4);
     }
 
     wxString m_role, m_msg, m_time;
     bool     m_isUser;
+    int      m_highlightFrames;  // 新气泡高亮动画帧数
     std::vector<wxBitmap> m_images;
 };
 
@@ -432,23 +491,56 @@ void AI_CHAT_PANEL::initUI()
 
     hs->AddStretchSpacer();
 
-    m_templateBtn = new wxButton( m_header, wxID_ANY, _( "模板" ), wxDefaultPosition, wxSize(50,26) );
+    m_templateBtn = new wxButton( m_header, wxID_ANY, _( "模板" ), wxDefaultPosition, wxSize(52,28) );
     m_templateBtn->SetBackgroundColour( C_BUTTON );
-    m_templateBtn->SetForegroundColour( C_TEXT );
+    m_templateBtn->SetForegroundColour( C_TEXT_SUBTLE );
+    m_templateBtn->SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
     m_templateBtn->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onTemplateBtn, this );
+    m_templateBtn->Bind( wxEVT_ENTER_WINDOW, [this]( wxMouseEvent& ) {
+        m_templateBtn->SetBackgroundColour( C_BUTTON_HOVER );
+        m_templateBtn->SetForegroundColour( C_TEXT );
+        m_templateBtn->Refresh();
+    });
+    m_templateBtn->Bind( wxEVT_LEAVE_WINDOW, [this]( wxMouseEvent& ) {
+        m_templateBtn->SetBackgroundColour( C_BUTTON );
+        m_templateBtn->SetForegroundColour( C_TEXT_SUBTLE );
+        m_templateBtn->Refresh();
+    });
     hs->Add( m_templateBtn, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 4 );
 
-    m_settingsBtn = new wxButton( m_header, wxID_ANY, _( "设置" ), wxDefaultPosition, wxSize(50,26) );
+    m_settingsBtn = new wxButton( m_header, wxID_ANY, _( "设置" ), wxDefaultPosition, wxSize(52,28) );
     m_settingsBtn->SetBackgroundColour( C_BUTTON );
-    m_settingsBtn->SetForegroundColour( C_TEXT );
+    m_settingsBtn->SetForegroundColour( C_TEXT_SUBTLE );
+    m_settingsBtn->SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
     m_settingsBtn->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onSettingsBtn, this );
+    m_settingsBtn->Bind( wxEVT_ENTER_WINDOW, [this]( wxMouseEvent& ) {
+        m_settingsBtn->SetBackgroundColour( C_BUTTON_HOVER );
+        m_settingsBtn->SetForegroundColour( C_TEXT );
+        m_settingsBtn->Refresh();
+    });
+    m_settingsBtn->Bind( wxEVT_LEAVE_WINDOW, [this]( wxMouseEvent& ) {
+        m_settingsBtn->SetBackgroundColour( C_BUTTON );
+        m_settingsBtn->SetForegroundColour( C_TEXT_SUBTLE );
+        m_settingsBtn->Refresh();
+    });
     hs->Add( m_settingsBtn, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 4 );
 
-    m_clearBtn = new wxButton( m_header, wxID_ANY, _( "清空" ), wxDefaultPosition, wxSize(50,26) );
+    m_clearBtn = new wxButton( m_header, wxID_ANY, _( "清空" ), wxDefaultPosition, wxSize(52,28) );
     m_clearBtn->SetBackgroundColour( C_BUTTON );
-    m_clearBtn->SetForegroundColour( C_TEXT );
+    m_clearBtn->SetForegroundColour( C_TEXT_SUBTLE );
+    m_clearBtn->SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
     m_clearBtn->Bind( wxEVT_BUTTON, &AI_CHAT_PANEL::onClearBtn, this );
-    hs->Add( m_clearBtn, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 8 );
+    m_clearBtn->Bind( wxEVT_ENTER_WINDOW, [this]( wxMouseEvent& ) {
+        m_clearBtn->SetBackgroundColour( C_BUTTON_HOVER );
+        m_clearBtn->SetForegroundColour( C_TEXT );
+        m_clearBtn->Refresh();
+    });
+    m_clearBtn->Bind( wxEVT_LEAVE_WINDOW, [this]( wxMouseEvent& ) {
+        m_clearBtn->SetBackgroundColour( C_BUTTON );
+        m_clearBtn->SetForegroundColour( C_TEXT_SUBTLE );
+        m_clearBtn->Refresh();
+    });
+    hs->Add( m_clearBtn, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 12 );
 
     m_header->SetSizer( hs );
     ms->Add( m_header, 0, wxEXPAND );
@@ -464,7 +556,7 @@ void AI_CHAT_PANEL::initUI()
 
     // === 状态栏 ===
     m_statusLabel = new wxStaticText( this, wxID_ANY, wxEmptyString );
-    m_statusLabel->SetForegroundColour( C_SUBTLE );
+    m_statusLabel->SetForegroundColour( C_TEXT_SUBTLE );
     m_statusLabel->SetFont( wxFont(8,wxFONTFAMILY_DEFAULT,wxFONTSTYLE_NORMAL,wxFONTWEIGHT_NORMAL) );
     ms->Add( m_statusLabel, 0, wxEXPAND|wxLEFT|wxRIGHT, 12 );
 

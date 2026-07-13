@@ -243,6 +243,12 @@ protected:
      */
     void unregisterUnitBinders( wxWindow* aWindow );
 
+    /**
+     * Unbind the default CLOSE_WINDOW handler so derived dialogs can override close
+     * behavior (e.g., hide-without-destroy for modeless AI panels).
+     */
+    void disableCloseHandler();
+
 private:
     /**
      * Properly handle the wxCloseEvent when in the quasimodal mode when not calling

@@ -12,11 +12,13 @@ DIALOG_AI_ASSISTANT::DIALOG_AI_ASSISTANT( wxWindow* parent, const wxString& info
     s->Add( m_chat, 1, wxEXPAND );
     SetSizer( s );
 
-    // Modeless: hide first then deferred destroy to avoid Edge WebView2 deadlock
+    // Modeless: just hide on close — do NOT Destroy() here because Edge WebView2
+    // cleanup on the main thread can deadlock. The dialog stays alive (hidden)
+    // and is reused next time ShowAiAssistant() is called. It gets properly
+    // cleaned up via DestroyChildren() when the parent frame closes.
     Bind( wxEVT_CLOSE_WINDOW, [this]( wxCloseEvent& evt )
     {
-        evt.Veto();  // Prevent default Destroy() from running inline
+        evt.Veto();
         Hide();
-        CallAfter( [this]() { Destroy(); } );
     } );
 }

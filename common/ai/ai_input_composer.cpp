@@ -33,17 +33,26 @@ static wxBitmap makePreviewBitmap( const wxImage& aSrc, int aMaxDim = 240 )
     return wxBitmap( preview );
 }
 
-// ===== 配色方案 =====
-static const wxColour C_BG( 255, 255, 255 );
-static const wxColour C_INPUT_BG( 250, 250, 250 );
-static const wxColour C_CARD_BG( 245, 245, 245 );
-static const wxColour C_CARD_HOVER( 235, 235, 235 );
-static const wxColour C_BORDER( 220, 220, 220 );
-static const wxColour C_TEXT( 30, 30, 30 );
-static const wxColour C_SUBTLE( 120, 120, 120 );
-static const wxColour C_ACCENT( 66, 133, 244 );
-static const wxColour C_BTN_BG( 230, 230, 230 );
-static const wxColour C_REMOVE( 200, 200, 200 );
+// ===== 现代配色方案 =====
+static const wxColour C_BG( 248, 250, 252 );           // #F8FAFC
+static const wxColour C_INPUT_BG( 255, 255, 255 );      // #FFFFFF
+static const wxColour C_INPUT_BORDER( 226, 232, 240 );  // #E2E8F0
+static const wxColour C_INPUT_FOCUS( 79, 70, 229 );     // #4F46E5
+static const wxColour C_CARD_BG( 255, 255, 255 );       // #FFFFFF
+static const wxColour C_CARD_HOVER( 248, 250, 252 );    // #F8FAFC
+static const wxColour C_CARD_BORDER( 226, 232, 240 );   // #E2E8F0
+static const wxColour C_CARD_BORDER_HOVER( 203, 213, 225 ); // #CBD5E1
+static const wxColour C_TEXT( 30, 41, 59 );             // #1E293B
+static const wxColour C_TEXT_SUBTLE( 100, 116, 139 );   // #64748B
+static const wxColour C_TEXT_MUTED( 148, 163, 184 );    // #94A3B8
+static const wxColour C_ACCENT( 79, 70, 229 );          // #4F46E5
+static const wxColour C_ACCENT_HOVER( 67, 56, 202 );    // #4338CA
+static const wxColour C_BTN_BG( 241, 245, 249 );        // #F1F5F9
+static const wxColour C_BTN_BG_HOVER( 226, 232, 240 );  // #E2E8F0
+static const wxColour C_REMOVE( 226, 232, 240 );        // #E2E8F0
+static const wxColour C_REMOVE_HOVER( 239, 68, 68 );    // #EF4444
+static const wxColour C_ERROR( 239, 68, 68 );           // #EF4444
+static const wxColour C_ERROR_HOVER( 220, 38, 38 );     // #DC2626
 
 // ===== AI_ATTACHMENT_CARD 实现 =====
 
@@ -88,19 +97,20 @@ void AI_ATTACHMENT_CARD::onPaint( wxPaintEvent& )
     wxAutoBufferedPaintDC dc( this );
     wxRect r = GetClientRect();
 
-    // 背景
+    // 背景 + 边框
     wxColour bg = m_hover ? C_CARD_HOVER : C_CARD_BG;
+    wxColour border = m_hover ? C_CARD_BORDER_HOVER : C_CARD_BORDER;
     dc.SetBrush( wxBrush( bg ) );
-    dc.SetPen( wxPen( C_BORDER, 1 ) );
-    dc.DrawRoundedRectangle( r, 6 );
+    dc.SetPen( wxPen( border, 1 ) );
+    dc.DrawRoundedRectangle( r, 10 );
 
     // 缩略图或图标
     int iconSize = 36;
-    int iconX = 8, iconY = 12;
+    int iconX = 10, iconY = 12;
 
     if( m_attachment.type == AI_ATTACHMENT_TYPE::IMAGE && m_attachment.thumbnail.IsOk() )
     {
-        // 显示缩略图
+        // 显示缩略图（圆角效果）
         wxBitmap thumb = m_attachment.thumbnail;
         if( thumb.GetWidth() > iconSize || thumb.GetHeight() > iconSize )
         {
@@ -113,11 +123,11 @@ void AI_ATTACHMENT_CARD::onPaint( wxPaintEvent& )
     else
     {
         // 文件图标
-        dc.SetBrush( wxBrush( C_SUBTLE ) );
+        dc.SetBrush( wxBrush( C_TEXT_MUTED ) );
         dc.SetPen( *wxTRANSPARENT_PEN );
-        dc.DrawRoundedRectangle( iconX, iconY, iconSize, iconSize, 4 );
+        dc.DrawRoundedRectangle( iconX, iconY, iconSize, iconSize, 6 );
         dc.SetTextForeground( *wxWHITE );
-        dc.SetFont( wxFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD ) );
+        dc.SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD ) );
         wxString iconText = m_attachment.type == AI_ATTACHMENT_TYPE::IMAGE ? wxT( "IMG" ) : wxT( "FILE" );
         int tw, th;
         dc.GetTextExtent( iconText, &tw, &th );
@@ -128,15 +138,15 @@ void AI_ATTACHMENT_CARD::onPaint( wxPaintEvent& )
     dc.SetTextForeground( C_TEXT );
     dc.SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
     wxString name = m_attachment.fileName;
-    if( name.Length() > 15 )
-        name = name.Left( 12 ) + wxT( "..." );
-    dc.DrawText( name, iconX + iconSize + 6, iconY );
+    if( name.Length() > 14 )
+        name = name.Left( 11 ) + wxT( "..." );
+    dc.DrawText( name, iconX + iconSize + 8, iconY + 2 );
 
     // 文件大小
-    dc.SetTextForeground( C_SUBTLE );
+    dc.SetTextForeground( C_TEXT_MUTED );
     dc.SetFont( wxFont( 8, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
     wxString sizeStr = formatFileSize( m_attachment.fileSize );
-    dc.DrawText( sizeStr, iconX + iconSize + 6, iconY + 16 );
+    dc.DrawText( sizeStr, iconX + iconSize + 8, iconY + 18 );
 }
 
 void AI_ATTACHMENT_CARD::onMouseEnter( wxMouseEvent& )
@@ -410,17 +420,25 @@ void AI_INPUT_COMPOSER::initUI()
     m_attachmentArea = new AI_ATTACHMENT_AREA( this );
     mainSizer->Add( m_attachmentArea, 0, wxEXPAND | wxLEFT | wxRIGHT, 8 );
 
-    // === 文本输入框 ===
-    m_textInput = new AI_TEXT_CTRL( this, wxID_ANY, wxEmptyString );
+    // === 文本输入框容器（带边框和圆角效果）===
+    wxPanel* inputPanel = new wxPanel( this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE );
+    inputPanel->SetBackgroundColour( C_INPUT_BG );
+
+    wxBoxSizer* inputSizer = new wxBoxSizer( wxVERTICAL );
+
+    m_textInput = new AI_TEXT_CTRL( inputPanel, wxID_ANY, wxEmptyString );
     m_textInput->SetHint( _( "输入问题，粘贴图片，Enter 发送..." ) );
     m_textInput->SetFont( wxFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
     m_textInput->SetMinSize( wxSize( -1, m_minInputHeight ) );
     m_textInput->SetMaxSize( wxSize( -1, m_maxInputHeight ) );
+    m_textInput->SetBackgroundColour( C_INPUT_BG );
 
     // 设置粘贴拦截回调
     m_textInput->onPasteHook = [this]() { return this->onPasteHook(); };
 
-    mainSizer->Add( m_textInput, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8 );
+    inputSizer->Add( m_textInput, 0, wxEXPAND | wxALL, 10 );
+    inputPanel->SetSizer( inputSizer );
+    mainSizer->Add( inputPanel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8 );
 
     Bind( wxEVT_TEXT, &AI_INPUT_COMPOSER::onTextChanged, this, m_textInput->GetId() );
     Bind( wxEVT_TEXT_ENTER, &AI_INPUT_COMPOSER::onTextEnter, this, m_textInput->GetId() );
@@ -431,14 +449,26 @@ void AI_INPUT_COMPOSER::initUI()
 
     wxBoxSizer* toolbarSizer = new wxBoxSizer( wxHORIZONTAL );
 
-    // 左侧：附件按钮
+    // 左侧：附件按钮（带悬停效果）
     m_attachBtn = new wxButton( m_toolbar, wxID_ANY, wxT( "+" ),
                                 wxDefaultPosition, wxSize( 32, 28 ), wxBORDER_NONE );
     m_attachBtn->SetBackgroundColour( C_BTN_BG );
-    m_attachBtn->SetForegroundColour( C_TEXT );
+    m_attachBtn->SetForegroundColour( C_TEXT_SUBTLE );
     m_attachBtn->SetFont( wxFont( 14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD ) );
     m_attachBtn->SetToolTip( _( "上传图片或文件" ) );
     m_attachBtn->Bind( wxEVT_BUTTON, &AI_INPUT_COMPOSER::onAttachClick, this );
+    m_attachBtn->Bind( wxEVT_ENTER_WINDOW, [this]( wxMouseEvent& ) {
+        if( m_attachBtn->IsEnabled() ) {
+            m_attachBtn->SetBackgroundColour( C_BTN_BG_HOVER );
+            m_attachBtn->SetForegroundColour( C_TEXT );
+            m_attachBtn->Refresh();
+        }
+    });
+    m_attachBtn->Bind( wxEVT_LEAVE_WINDOW, [this]( wxMouseEvent& ) {
+        m_attachBtn->SetBackgroundColour( C_BTN_BG );
+        m_attachBtn->SetForegroundColour( C_TEXT_SUBTLE );
+        m_attachBtn->Refresh();
+    });
     toolbarSizer->Add( m_attachBtn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 8 );
 
     toolbarSizer->AddStretchSpacer();
@@ -447,30 +477,48 @@ void AI_INPUT_COMPOSER::initUI()
     m_modelChoice = new wxChoice( m_toolbar, wxID_ANY,
                                   wxDefaultPosition, wxSize( 100, 28 ) );
     m_modelChoice->SetBackgroundColour( C_BTN_BG );
-    m_modelChoice->SetForegroundColour( C_TEXT );
+    m_modelChoice->SetForegroundColour( C_TEXT_SUBTLE );
     m_modelChoice->SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
     m_modelChoice->Append( _( "Auto" ) );
     m_modelChoice->SetSelection( 0 );
     m_modelChoice->Bind( wxEVT_CHOICE, &AI_INPUT_COMPOSER::onModelSelect, this );
     toolbarSizer->Add( m_modelChoice, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8 );
 
-    // 右侧：中断按钮（初始隐藏）
+    // 右侧：中断按钮（初始隐藏，带悬停效果）
     m_interruptBtn = new wxButton( m_toolbar, wxID_ANY, _( "停止" ),
-                                   wxDefaultPosition, wxSize( 50, 28 ), wxBORDER_NONE );
-    m_interruptBtn->SetBackgroundColour( wxColour( 220, 53, 69 ) );  // 红色
+                                   wxDefaultPosition, wxSize( 52, 28 ), wxBORDER_NONE );
+    m_interruptBtn->SetBackgroundColour( C_ERROR );
     m_interruptBtn->SetForegroundColour( *wxWHITE );
     m_interruptBtn->SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
     m_interruptBtn->Bind( wxEVT_BUTTON, &AI_INPUT_COMPOSER::onInterruptClick, this );
+    m_interruptBtn->Bind( wxEVT_ENTER_WINDOW, [this]( wxMouseEvent& ) {
+        m_interruptBtn->SetBackgroundColour( C_ERROR_HOVER );
+        m_interruptBtn->Refresh();
+    });
+    m_interruptBtn->Bind( wxEVT_LEAVE_WINDOW, [this]( wxMouseEvent& ) {
+        m_interruptBtn->SetBackgroundColour( C_ERROR );
+        m_interruptBtn->Refresh();
+    });
     m_interruptBtn->Hide();
     toolbarSizer->Add( m_interruptBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
 
-    // 右侧：发送按钮
+    // 右侧：发送按钮（带悬停效果）
     m_sendBtn = new wxButton( m_toolbar, wxID_ANY, _( "发送" ),
                               wxDefaultPosition, wxSize( 56, 28 ), wxBORDER_NONE );
     m_sendBtn->SetBackgroundColour( C_ACCENT );
     m_sendBtn->SetForegroundColour( *wxWHITE );
     m_sendBtn->SetFont( wxFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD ) );
     m_sendBtn->Bind( wxEVT_BUTTON, &AI_INPUT_COMPOSER::onSendClick, this );
+    m_sendBtn->Bind( wxEVT_ENTER_WINDOW, [this]( wxMouseEvent& ) {
+        if( m_sendBtn->IsEnabled() ) {
+            m_sendBtn->SetBackgroundColour( C_ACCENT_HOVER );
+            m_sendBtn->Refresh();
+        }
+    });
+    m_sendBtn->Bind( wxEVT_LEAVE_WINDOW, [this]( wxMouseEvent& ) {
+        m_sendBtn->SetBackgroundColour( C_ACCENT );
+        m_sendBtn->Refresh();
+    });
     toolbarSizer->Add( m_sendBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8 );
 
     m_toolbar->SetSizer( toolbarSizer );

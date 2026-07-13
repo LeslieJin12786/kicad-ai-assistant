@@ -20,6 +20,7 @@ class DIALOG_AI_LAYOUT_ANALYSIS:public DIALOG_SHIM
 {
 public: DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME*); ~DIALOG_AI_LAYOUT_ANALYSIS();
 private:
+    void doClose();
     void onLoad(wxCommandEvent&),onSend(wxCommandEvent&),onEnter(wxCommandEvent&),onSettings(wxCommandEvent&),onClear(wxCommandEvent&);
     void onTemplates(wxCommandEvent&),onKnowledge(wxCommandEvent&);
     void onStreamTimer(wxTimerEvent&),onStreamDone(wxThreadEvent&);
