@@ -73,5 +73,7 @@ private:
     AI_KNOWLEDGE_BASE m_kb;
     wxArrayString     m_activeTemplates;
     nlohmann::json    m_extJson;
+    wxSize            m_savedSize;
+    wxSize            m_preMinimizeSize;
     bool              m_loaded;
 };

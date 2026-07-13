@@ -31,5 +31,6 @@ private:
     wxTimer m_timer;std::thread* m_worker;bool m_busy;wxString m_partial,m_pending;std::mutex m_mutex;
     std::atomic<bool> m_cancelled{false};
     wxTextCtrl *m_display,*m_input;wxButton *m_loadBtn,*m_sendBtn;
+    wxSize m_savedSize, m_preMinimizeSize;
     PCB_EDIT_FRAME* m_frame;BOARD* m_board;bool m_loaded;
 };

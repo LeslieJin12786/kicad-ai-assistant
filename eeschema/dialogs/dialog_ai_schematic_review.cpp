@@ -33,7 +33,7 @@
 DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent )
     : DIALOG_SHIM( aParent, wxID_ANY, _( "AI 原理图助手" ),
                    wxDefaultPosition, wxSize( 520, 700 ),
-                   wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX ),
+                   wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX | wxMINIMIZE_BOX ),
       m_frame( aParent ),
       m_loaded( false )
 {
@@ -137,6 +137,48 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     SetSizer( ms );
     Layout();
     finishDialogSettings();
+
+    // Taskbar icon: set WS_EX_APPWINDOW NOW, before the first Show(true),
+    // so Windows creates the taskbar button from the start.
+    m_savedSize = wxSize( 520, 700 );
+    m_preMinimizeSize = m_savedSize;
+#ifdef __WXMSW__
+    {
+        HWND hwnd = GetHandle();
+        if( hwnd )
+            SetWindowLongPtr( hwnd, GWL_EXSTYLE,
+                              GetWindowLongPtr( hwnd, GWL_EXSTYLE ) | WS_EX_APPWINDOW );
+    }
+#endif
+
+    // Save & restore size across minimize/restore.  Use native SetWindowPos
+    // so wxWidgets' sizer Layout() cannot override the restored dimension.
+    Bind( wxEVT_ICONIZE, [this]( wxIconizeEvent& evt )
+    {
+        if( evt.IsIconized() )
+            m_preMinimizeSize = m_savedSize;
+        else if( m_preMinimizeSize != wxDefaultSize )
+        {
+            CallAfter( [this]()
+            {
+#ifdef __WXMSW__
+                HWND hwnd = GetHandle();
+                if( hwnd )
+                    SetWindowPos( hwnd, nullptr, 0, 0,
+                                  m_preMinimizeSize.x, m_preMinimizeSize.y,
+                                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE );
+#else
+                SetSize( m_preMinimizeSize );
+#endif
+            } );
+        }
+    } );
+    Bind( wxEVT_SIZE, [this]( wxSizeEvent& evt )
+    {
+        if( !IsIconized() )
+            m_savedSize = evt.GetSize();
+        evt.Skip();
+    } );
 }
 
 

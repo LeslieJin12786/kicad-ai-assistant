@@ -7,6 +7,7 @@
 #include <wx/button.h>
 #include <wx/choice.h>
 #include <wx/dcbuffer.h>
+#include <wx/dcgraph.h>
 #include <wx/filedlg.h>
 #include <wx/font.h>
 #include <wx/gdicmn.h>
@@ -185,7 +186,9 @@ public:
 
         m_isUser = ( aRole == wxT( "You" ) );
         m_time = wxDateTime::Now().Format( wxT( "%H:%M" ) );
-        SetMinSize( wxSize( -1, 80 ) );
+
+        // 初始化高度计算
+        RecalcHeight();
     }
 
     /// Recalculates height/layout every call -- needed for correctness (the bubble's
@@ -280,42 +283,110 @@ private:
     {
         wxClientDC dc(this);
         auto els = parseMarkdown(m_msg);
-        int maxW = MaxW(), pad=10, h=ImagesHeight(maxW-pad*2);
+        int maxW = MaxW(), pad=14, av=36, h=ImagesHeight(maxW-pad*2);
         for( auto& el: els )
         {
             h += TopPad(el.type);
             if( el.type==MDType::BLANK ) { h+=6; continue; }
             dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
-            auto lines = Wrap(dc,el.text,maxW-pad*2);
+
+            // 计算可用宽度（BULLET/NUMBER 类型要减去前缀宽度，与 OnPaint 保持一致）
+            int availW = maxW - pad*2;
+            if( el.type == MDType::BULLET )
+            {
+                int tw,th; dc.GetTextExtent(wxT("\u2022 "),&tw,&th);
+                availW -= tw;
+            }
+            else if( el.type == MDType::NUMBER )
+            {
+                int tw,th; wxString ns=wxString::Format(wxT("%d. "),el.num);
+                dc.GetTextExtent(ns,&tw,&th);
+                availW -= tw;
+            }
+
+            auto lines = Wrap(dc,el.text,availW);
             h += (int)lines.GetCount() * LineH(el.type);
         }
-        int av=28, bh = wxMax(h+pad*2, av+8);
-        SetMinSize(wxSize(-1, 8+bh+14+6));
+        int bh = wxMax(h+pad*2, av);
+        // Dynamically measure time text height for this DC/font combo
+        dc.SetFont(GetFont(8));
+        int tw, th;
+        dc.GetTextExtent(m_time, &tw, &th);
+        int timeH = 10 + th + 8;  // 10px gap above time + text + 8px margin below
+        SetMinSize(wxSize(-1, 12 + bh + timeH));
+        SetSize(wxSize(-1, 12 + bh + timeH));
     }
 
     void OnSize( wxSizeEvent& ) { RecalcHeight(); }
 
     void OnPaint( wxPaintEvent& )
     {
-        wxAutoBufferedPaintDC dc(this);
+        wxAutoBufferedPaintDC dc( this );
         dc.Clear();
-        int w = GetClientSize().x, av=32, mar=12, pad=14;
+        int w = GetClientSize().x, av=36, mar=12, pad=14;
         int maxW = MaxW();
-        int bx = m_isUser? w-mar-maxW: mar+av+10, by=10;
+        int bx = m_isUser? w-mar-maxW: mar+av+12, by=12;
 
-        // === Avatar ===
-        int ax=m_isUser?w-mar-av:mar, ay=10;
-        wxColour avBg = m_isUser?C_AVATAR_USER:C_AVATAR_AI;
-        // 头像圆形背景
-        dc.SetBrush(wxBrush(avBg));
-        dc.SetPen(wxPen(C_HEADER, 2));
-        dc.DrawCircle(ax+av/2, ay+av/2, av/2);
-        // 头像图标
-        dc.SetTextForeground(C_TEXT_WHITE);
-        dc.SetFont(wxFont(14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL));
-        wxString avTxt = m_isUser?wxT("\U0001F464"):wxT("\U0001F916"); // 👤 / 🤖
-        int aw,ah; dc.GetTextExtent(avTxt,&aw,&ah);
-        dc.DrawText(avTxt, ax+(av-aw)/2, ay+(av-ah)/2);
+        // === Avatar（直接用 GraphicsContext 绘制，确保抗锯齿）===
+        int ax=m_isUser?w-mar-av:mar, ay=12;
+        {
+            wxGraphicsContext* gc = wxGraphicsContext::Create( dc );
+            if( gc )
+            {
+                gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+                wxColour avBg = m_isUser ? C_AVATAR_USER : C_AVATAR_AI;
+                gc->SetBrush( gc->CreateBrush( wxBrush( avBg ) ) );
+                gc->SetPen( gc->CreatePen( wxPen( C_BG, 2 ) ) );
+                gc->DrawEllipse( ax, ay, av, av );
+
+                // AI图标：抽象脉冲/信号图案（现代简约）
+                int cx = ax + av/2, cy = ay + av/2;
+                gc->SetPen( gc->CreatePen( wxPen( C_TEXT_WHITE, 2 ) ) );
+                gc->SetBrush( gc->CreateBrush( wxBrush( *wxTRANSPARENT_BRUSH ) ) );
+
+                if( m_isUser )
+                {
+                    // 用户：实心人形剪影（更高视觉品质）
+                    gc->SetPen( *wxTRANSPARENT_PEN );
+                    gc->SetBrush( gc->CreateBrush( wxBrush( C_TEXT_WHITE ) ) );
+                    // 头
+                    gc->DrawEllipse( cx-7, cy-9, 14, 14 );
+                    // 身体与肩
+                    gc->DrawEllipse( cx-9, cy+3, 18, 16 );
+                }
+                else
+                {
+                    // AI：实心四角星形（更高视觉品质）
+                    gc->SetPen( *wxTRANSPARENT_PEN );
+                    gc->SetBrush( gc->CreateBrush( wxBrush( C_TEXT_WHITE ) ) );
+                    wxGraphicsPath starPath = gc->CreatePath();
+                    starPath.MoveToPoint( cx, cy-14 );
+                    starPath.AddLineToPoint( cx-5, cy-4 );
+                    starPath.AddLineToPoint( cx-14, cy );
+                    starPath.AddLineToPoint( cx-5, cy+4 );
+                    starPath.AddLineToPoint( cx, cy+14 );
+                    starPath.AddLineToPoint( cx+5, cy+4 );
+                    starPath.AddLineToPoint( cx+14, cy );
+                    starPath.AddLineToPoint( cx+5, cy-4 );
+                    starPath.CloseSubpath();
+                    gc->FillPath( starPath );
+                }
+                delete gc;
+            }
+            else
+            {
+                // fallback：普通DC绘制
+                wxColour avBg = m_isUser ? C_AVATAR_USER : C_AVATAR_AI;
+                dc.SetBrush(wxBrush(avBg));
+                dc.SetPen(wxPen(C_BG, 2));
+                dc.DrawCircle(ax+av/2, ay+av/2, av/2);
+                dc.SetTextForeground(C_TEXT_WHITE);
+                dc.SetFont(wxFont(14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD));
+                wxString t = m_isUser?wxT("U"):wxT("AI");
+                int tw,th; dc.GetTextExtent(t,&tw,&th);
+                dc.DrawText(t, ax+(av-tw)/2, ay+(av-th)/2);
+            }
+        }
 
         // === Calculate content height ===
         auto els = parseMarkdown(m_msg);
@@ -431,7 +502,7 @@ private:
         dc.SetTextForeground(C_TIME);
         dc.SetFont(GetFont(8));
         int tw,th; dc.GetTextExtent(m_time,&tw,&th);
-        dc.DrawText(m_time, m_isUser?w-mar-tw:mar+av+10, by+bh+4);
+        dc.DrawText(m_time, m_isUser?w-mar-tw:mar+av+12, by+bh+10);
     }
 
     wxString m_role, m_msg, m_time;
@@ -1156,3 +1227,4 @@ void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
         m_worker = nullptr;
     }
 }
+

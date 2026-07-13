@@ -20,7 +20,7 @@ wxDEFINE_EVENT(PCB_STREAM_DONE,wxThreadEvent);
 
 DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     DIALOG_SHIM(aParent,wxID_ANY,_("AI PCB助手"),wxDefaultPosition,wxSize(880,640),
-                wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER|wxMAXIMIZE_BOX),
+                wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER|wxMAXIMIZE_BOX|wxMINIMIZE_BOX),
     m_worker(nullptr),m_busy(false),m_frame(aParent),m_board(nullptr),m_loaded(false)
 {
     m_s=ai_settings_load();m_llm.setSettings(m_s);
@@ -60,6 +60,48 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS(PCB_EDIT_FRAME* aParent):
     } );
 
     SetSizer(ms);Layout();m_input->SetFocus();finishDialogSettings();
+
+    // Taskbar icon: set WS_EX_APPWINDOW NOW, before the first Show(true),
+    // so Windows creates the taskbar button from the start.
+    m_savedSize = wxSize( 880, 640 );
+    m_preMinimizeSize = m_savedSize;
+#ifdef __WXMSW__
+    {
+        HWND hwnd = GetHandle();
+        if( hwnd )
+            SetWindowLongPtr( hwnd, GWL_EXSTYLE,
+                              GetWindowLongPtr( hwnd, GWL_EXSTYLE ) | WS_EX_APPWINDOW );
+    }
+#endif
+
+    // Save & restore size across minimize/restore.  Use native SetWindowPos
+    // so wxWidgets' sizer Layout() cannot override the restored dimension.
+    Bind( wxEVT_ICONIZE, [this]( wxIconizeEvent& evt )
+    {
+        if( evt.IsIconized() )
+            m_preMinimizeSize = m_savedSize;
+        else if( m_preMinimizeSize != wxDefaultSize )
+        {
+            CallAfter( [this]()
+            {
+#ifdef __WXMSW__
+                HWND hwnd = GetHandle();
+                if( hwnd )
+                    SetWindowPos( hwnd, nullptr, 0, 0,
+                                  m_preMinimizeSize.x, m_preMinimizeSize.y,
+                                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE );
+#else
+                SetSize( m_preMinimizeSize );
+#endif
+            } );
+        }
+    } );
+    Bind( wxEVT_SIZE, [this]( wxSizeEvent& evt )
+    {
+        if( !IsIconized() )
+            m_savedSize = evt.GetSize();
+        evt.Skip();
+    } );
 }
 
 void DIALOG_AI_LAYOUT_ANALYSIS::doClose()
