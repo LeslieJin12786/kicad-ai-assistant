@@ -364,45 +364,6 @@ private:
         GetLayout();
     }
 
-    void RecalcHeightOld()
-    {
-        wxClientDC dc(this);
-        int maxW = MaxW(), pad=14, av=36, textW = maxW-pad*2;
-        std::vector<MDElement> els = parseMarkdown( m_msg );
-        int h = ImagesHeight( textW );
-        for( const auto& el: els )
-        {
-            h += TopPad(el.type);
-            if( el.type==MDType::BLANK ) { h+=6; continue; }
-            dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
-
-            // 计算可用宽度（BULLET/NUMBER 类型要减去前缀宽度，与 OnPaint 保持一致）
-            int availW = maxW - pad*2;
-            if( el.type == MDType::BULLET )
-            {
-                int tw,th; dc.GetTextExtent(wxT("\u2022 "),&tw,&th);
-                availW -= tw;
-            }
-            else if( el.type == MDType::NUMBER )
-            {
-                int tw,th; wxString ns=wxString::Format(wxT("%d. "),el.num);
-                dc.GetTextExtent(ns,&tw,&th);
-                availW -= tw;
-            }
-
-            auto lines = Wrap(dc,el.text,availW);
-            h += (int)lines.GetCount() * LineH(el.type);
-        }
-        int bh = wxMax(h+pad*2, av);
-        // Dynamically measure time text height for this DC/font combo
-        dc.SetFont(GetFont(8));
-        int tw, th;
-        dc.GetTextExtent(m_time, &tw, &th);
-        int timeH = 10 + th + 8;  // 10px gap above time + text + 8px margin below
-        SetMinSize(wxSize(-1, 12 + bh + timeH));
-        SetSize(wxSize(-1, 12 + bh + timeH));
-    }
-
     void OnSize( wxSizeEvent& ) { RecalcHeight(); }
 
     void OnPaint( wxPaintEvent& )
@@ -588,9 +549,7 @@ private:
     bool     m_isUser;
     int      m_highlightFrames;  // 新气泡高亮动画帧数
     std::vector<wxBitmap> m_images;
-    // Parsed-markdown cache: re-parsed only when width or content changes
-    mutable std::vector<MDElement> m_cachedParsed;
-    mutable int m_cachedWidth = -1;
+    // Layout cache: recalculated only when width or content changes
 };
 
 AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, AI_TOOL_EXECUTOR* aTools )
