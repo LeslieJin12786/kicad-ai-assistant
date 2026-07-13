@@ -206,12 +206,91 @@ public:
     void SetMessageNoLayout( const wxString& aMsg )
     {
         m_msg = aMsg;
+        m_layoutWidth = -1;   // invalidate layout cache
         RecalcHeight();
         Refresh();
     }
 
     wxString GetMessage() const { return m_msg; }
     wxString GetRole() const { return m_role; }
+
+    // Build (or return cached) full layout: parsed markdown + wrapped text lines
+    // + content height + bubble height.  OnPaint reads from this cache --
+    // no text measurement happens during repaint, which fixes both the
+    // overflow bug (RecalcHeight & OnPaint always agree on heights) and the
+    // scroll-lag problem (Wrap() is called only on resize / content change).
+    struct BubbleLayout
+    {
+        int                         bh = 0;
+        int                         imgH = 0;
+        std::vector<MDElement>      parsed;
+        std::vector<wxArrayString>  lines;
+    };
+    mutable BubbleLayout m_layout;
+    mutable int          m_layoutWidth = -1;
+
+    BubbleLayout& GetLayout()
+    {
+        int availW = MaxW() - 14 * 2;  // pad=14
+        if( availW <= 0 ) availW = 300;
+
+        if( m_layoutWidth != availW )
+        {
+            wxMemoryDC dc;  // memory DC: metrics consistent with paint
+            m_layout.parsed = parseMarkdown( m_msg );
+            m_layout.imgH   = ImagesHeight( availW );
+            int h = m_layout.imgH;
+            m_layout.lines.clear();
+            m_layout.lines.reserve( m_layout.parsed.size() );
+
+            for( const auto& el : m_layout.parsed )
+            {
+                wxArrayString wrapped;
+                h += TopPad( el.type );
+
+                if( el.type == MDType::BLANK )
+                {
+                    h += 6;
+                    m_layout.lines.push_back( wrapped );
+                    continue;
+                }
+
+                dc.SetFont( GetFont( FontSz( el.type ), IsHead( el.type ) ) );
+                int elW = availW;
+                if( el.type == MDType::BULLET )
+                {
+                    int tw, th; dc.GetTextExtent( wxT( "• " ), &tw, &th );
+                    elW -= tw;
+                }
+                else if( el.type == MDType::NUMBER )
+                {
+                    int tw, th;
+                    wxString ns = wxString::Format( wxT( "%d. " ), el.num );
+                    dc.GetTextExtent( ns, &tw, &th );
+                    elW -= tw;
+                }
+
+                wrapped = Wrap( dc, el.text, elW );
+                if( wrapped.IsEmpty() )
+                    wrapped.Add( wxEmptyString );
+                h += (int) wrapped.GetCount() * LineH( el.type );
+                m_layout.lines.push_back( wrapped );
+            }
+
+            int bh = wxMax( h + 14 * 2, 36 );  // pad=14, av=36
+            dc.SetFont( GetFont( 8 ) );
+            int tw, th;
+            dc.GetTextExtent( m_time, &tw, &th );
+            int timeH = 10 + th + 8;
+            m_layout.bh = bh;
+            m_layout.imgH = m_layout.imgH;
+            m_layoutWidth = availW;
+
+            SetMinSize( wxSize( -1, 12 + bh + timeH ) );
+            SetSize( wxSize( -1, 12 + bh + timeH ) );
+        }
+        return m_layout;
+    }
 
 private:
     wxFont GetFont( int sz, bool bold = false )
@@ -281,10 +360,17 @@ private:
 
     void RecalcHeight()
     {
+        // GetLayout() recalculates layout when width/content changed
+        GetLayout();
+    }
+
+    void RecalcHeightOld()
+    {
         wxClientDC dc(this);
-        auto els = parseMarkdown(m_msg);
-        int maxW = MaxW(), pad=14, av=36, h=ImagesHeight(maxW-pad*2);
-        for( auto& el: els )
+        int maxW = MaxW(), pad=14, av=36, textW = maxW-pad*2;
+        std::vector<MDElement> els = parseMarkdown( m_msg );
+        int h = ImagesHeight( textW );
+        for( const auto& el: els )
         {
             h += TopPad(el.type);
             if( el.type==MDType::BLANK ) { h+=6; continue; }
@@ -388,19 +474,11 @@ private:
             }
         }
 
-        // === Calculate content height ===
-        auto els = parseMarkdown(m_msg);
-        int imgH = ImagesHeight(maxW-pad*2);
-        int ch=imgH;
-        for( auto& el: els )
-        {
-            ch+=TopPad(el.type);
-            if( el.type==MDType::BLANK ) {ch+=6;continue;}
-            dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
-            auto lines = Wrap(dc,el.text,maxW-pad*2);
-            ch+=(int)lines.GetCount()*LineH(el.type);
-        }
-        int bh=wxMax(ch+pad*2, av);
+        // === Use pre-calculated layout (no text measurement during paint) ===
+        const auto& layout = GetLayout();
+        const auto& els = layout.parsed;
+        int imgH = layout.imgH;
+        int bh = layout.bh;
 
         // === Bubble Shadow ===
         if( m_isUser )
@@ -465,14 +543,16 @@ private:
             iy+=drawH+6;
         }
 
-        // === Content ===
+        // === Content (rendered from cached wrapped lines, no Wrap() call) ===
         int cy=by+pad+imgH;
-        for( auto& el: els )
+        for( size_t i = 0; i < els.size(); i++ )
         {
+            const auto& el = els[i];
+            const auto& lines = layout.lines[i];
             cy+=TopPad(el.type);
             if( el.type==MDType::BLANK ) {cy+=6;continue;}
             int ex=bx+pad, lh=LineH(el.type);
-            wxColour lfg = IsHead(el.type)? (m_isUser?C_TEXT_WHITE:C_TEXT) : (m_isUser?C_TEXT_WHITE:C_TEXT);
+            wxColour lfg = m_isUser ? C_TEXT_WHITE : C_TEXT;
             if( el.type==MDType::BULLET )
             {
                 int tw,th; dc.GetTextExtent(wxT("\u2022 "),&tw,&th);
@@ -488,8 +568,7 @@ private:
                 dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
                 dc.DrawText(ns,ex,cy); ex+=tw;
             }
-            auto lines = Wrap(dc,el.text,maxW-pad*2-(ex-bx-pad));
-            for( auto& ln: lines )
+            for( const auto& ln: lines )
             {
                 dc.SetTextForeground(lfg);
                 dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
@@ -509,6 +588,9 @@ private:
     bool     m_isUser;
     int      m_highlightFrames;  // 新气泡高亮动画帧数
     std::vector<wxBitmap> m_images;
+    // Parsed-markdown cache: re-parsed only when width or content changes
+    mutable std::vector<MDElement> m_cachedParsed;
+    mutable int m_cachedWidth = -1;
 };
 
 AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, AI_TOOL_EXECUTOR* aTools )
@@ -624,6 +706,20 @@ void AI_CHAT_PANEL::initUI()
     m_chatView->SetSizer( m_chatSizer );
     m_chatView->SetScrollRate( 0, 5 );
     ms->Add( m_chatView, 1, wxEXPAND );
+
+    // When the chat view is resized (dialog maximize/restore), re-layout all
+    // bubble panels so their text re-wraps to the new width.
+    m_chatView->Bind( wxEVT_SIZE, [this]( wxSizeEvent& evt )
+    {
+        evt.Skip();
+        CallAfter( [this]()
+        {
+            if( m_chatSizer )
+                m_chatSizer->Layout();
+            if( m_chatView )
+                m_chatView->FitInside();
+        } );
+    } );
 
     // === 状态栏 ===
     m_statusLabel = new wxStaticText( this, wxID_ANY, wxEmptyString );
@@ -1052,13 +1148,25 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
                 std::lock_guard<std::mutex> lk(mx);
                 *pr_ptr += chunk;
             },
-            // done callback - post event to UI thread, only if the panel still exists
-            [selfRef]( const wxString& full )
+            // done callback - post event to UI thread, only if the panel still exists.
+            // When the stream is interrupted by a CURL error the full text contains
+            // whatever chunks arrived before the error — pass the error info so the
+            // panel can mark the output as truncated.
+            [selfRef, &llmCopy]( const wxString& full )
             {
                 if( AI_CHAT_PANEL* self = selfRef.get() )
                 {
                     auto* ev = new wxThreadEvent(AI_CHAT_DONE);
-                    ev->SetString(full);
+                    wxString payload = full;
+                    if( !llmCopy.lastError().IsEmpty() )
+                    {
+                        ev->SetExtraLong( 1 );  // truncated
+                        ev->SetString( payload );
+                    }
+                    else
+                    {
+                        ev->SetString( payload );
+                    }
                     wxQueueEvent(self, ev);
                 }
             }
@@ -1166,7 +1274,10 @@ void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
         }
     }
 
-    // 处理错误或空响应
+    // 处理错误或空响应。e.GetExtraLong()==1 means the worker encountered a CURL
+    // error mid-stream: the text in `f` is a partial (truncated) response.
+    bool wasTruncated = ( e.GetExtraLong() == 1 );
+
     if( f.IsEmpty() || f.StartsWith( wxT( "HTTP" ) ) || f.StartsWith( wxT( "CURL" ) ) )
     {
         wxString err = f;
@@ -1180,7 +1291,7 @@ void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
             if( lastItem && lastItem->GetWindow() )
             {
                 AI_CHAT_BUBBLE* bubble = dynamic_cast<AI_CHAT_BUBBLE*>( lastItem->GetWindow() );
-                if( bubble && bubble->GetRole() == wxT( "AI" ) && 
+                if( bubble && bubble->GetRole() == wxT( "AI" ) &&
                     (bubble->GetMessage().IsEmpty() || bubble->GetMessage() == wxT("...")) )
                     bubble->SetMessage( err.IsEmpty() ? _( "无响应。" ) : err );
                 else if( !err.IsEmpty() )
@@ -1194,8 +1305,15 @@ void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
     }
     else
     {
+        // If the response was truncated by a connection error, append a visual marker
+        // so the user knows the output is incomplete. The partial text is still saved
+        // to LLM history (better than losing it entirely).
+        wxString displayText = f;
+        if( wasTruncated )
+            displayText += wxT( "\n\n[输出被截断 — 连接中断]" );
+
         m_llm.addUserMessage( m_pending );
-        m_llm.addAssistantMessage( f );
+        m_llm.addAssistantMessage( f );  // history: raw text without marker
 
         // 更新 UI 上的 AI 气泡（替换 "...")
         if( m_chatSizer && m_chatSizer->GetChildren().IsEmpty() == false )
@@ -1205,7 +1323,7 @@ void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
             {
                 AI_CHAT_BUBBLE* bubble = dynamic_cast<AI_CHAT_BUBBLE*>( lastItem->GetWindow() );
                 if( bubble && bubble->GetRole() == wxT( "AI" ) && bubble->GetMessage() == wxT("...") )
-                    bubble->SetMessage( f );
+                    bubble->SetMessage( displayText );
             }
         }
     }

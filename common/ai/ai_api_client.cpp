@@ -160,7 +160,7 @@ wxString AI_API_CLIENT::buildRequestBody( const wxString& aUserMessage, bool aSt
     {
         request["model"]       = m_settings.model.ToStdString();
         request["temperature"] = 0.3;
-        request["max_tokens"]  = 2000;
+        request["max_tokens"]  = 4096;
 
         if( aStream )
             request["stream"] = true;
