@@ -1,5 +1,6 @@
 /* KiCad AI - 原理图侧边栏 */
 #include "panel_ai_sidebar.h"
+#include <sch_connection.h>
 #include <sch_edit_frame.h>
 #include <sch_screen.h>
 #include <sch_sheet_path.h>
@@ -54,7 +55,12 @@ static wxString schCtx( SCH_EDIT_FRAME* f )
                 wxString pnum  = pin->GetNumber();
                 wxString pname = pin->GetName();
                 wxString ptype = pin->GetElectricalTypeName();
-                wxString pnet  = pin->GetDefaultNetName( sp );
+                wxString pnet;
+                if( SCH_CONNECTION* connection = pin->Connection( &sp ) )
+                    pnet = connection->Name();
+
+                if( pnet.IsEmpty() || pnet == wxT( "<NO NET>" ) )
+                    pnet = pin->GetDefaultNetName( sp );
 
                 si.pins.push_back( wxString::Format( wxT( "[%s:%s->%s]" ),
                                                      pnum, pname, pnet ) );

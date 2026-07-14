@@ -9,6 +9,7 @@
 #include <ai/ai_settings.h>
 #include <erc/erc_settings.h>
 #include <marker_base.h>
+#include <sch_connection.h>
 #include <sch_edit_frame.h>
 #include <sch_label.h>
 #include <sch_line.h>
@@ -336,13 +337,11 @@ void DIALOG_AI_SCHEMATIC_REVIEW::updateStats() const
 {
     if( !m_statsLabel )
         return;
-    int pinCount = 0;
-    for( auto& [k, v] : m_sym )
-        pinCount += (int) v.pins.size();
-
     m_statsLabel->SetLabel( wxString::Format(
-        _( "%d 元件 | %d 网络 | %d 引脚" ),
-        (int) m_sym.size(), (int) m_net.size(), pinCount ) );
+        _( "%d 元件 | %d 网络 | %d 引脚 | %d 参数已解析 | %d 条检查结果" ),
+        static_cast<int>( m_model.Symbols().size() ),
+        static_cast<int>( m_model.Nets().size() ), m_model.PinCount(),
+        m_model.ParsedValueCount(), static_cast<int>( m_model.Findings().size() ) ) );
     m_statsLabel->GetParent()->Layout();
 }
 
@@ -400,6 +399,19 @@ bool DIALOG_AI_SCHEMATIC_REVIEW::preprocessInput( const wxString& aInput )
         return true;
     }
 
+    if( cmd == wxT( "追踪" ) || cmd == wxT( "trace" ) )
+    {
+        m_chatPanel->appendMsg( wxT( "AI" ),
+            args.IsEmpty() ? _( "用法: 追踪 <位号>（如 追踪 U1）" ) : cmdTrace( args ) );
+        return true;
+    }
+
+    if( cmd == wxT( "检查" ) || cmd == wxT( "review" ) )
+    {
+        m_chatPanel->appendMsg( wxT( "AI" ), cmdReview() );
+        return true;
+    }
+
     if( cmd == wxT( "清空" ) || cmd == wxT( "clear" ) )
     {
         wxCommandEvent dummy;
@@ -421,10 +433,12 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt( const wxString& aQuery ) cons
 
     wxString p;
 
-    p += _( "你是一位资深逆变器硬件工程师，精通功率电子拓扑设计、"
-            "MOSFET/IGBT驱动电路、磁性元件设计、EMC和热设计。"
-            "你可以回答关于原理图的任何问题，包括器件查询、网络分析、拓扑评审、器件选型等。"
-            "回答要专业、准确、简洁。\n\n" );
+    p += _( "你是一位资深硬件原理图评审工程师。请使用下方完整项目快照中的元件字段、"
+            "规范化参数、层次页路径、引脚类型和网络端点进行分析。不得把缺失的数据当作已知事实，"
+            "不得仅凭位号或网络名称臆测器件规格。每条结论必须引用位号、引脚或网络作为证据。\n"
+            "请把结论明确分为：已确认问题、高概率风险、需要数据手册确认、缺少设计输入无法判断。"
+            "确定性预检查结果是线索而不是最终结论；应结合上下文排除合理的并联输出、测试点、"
+            "DNP和有意悬空设计。回答要专业、准确、简洁。\n\n" );
 
     if( !m_activeTemplates.IsEmpty() )
     {
@@ -460,168 +474,58 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt( const wxString& aQuery ) cons
 wxString DIALOG_AI_SCHEMATIC_REVIEW::buildContext() const
 {
     wxString s;
-    SCHEMATIC& sch = m_frame->Schematic();
+    s.Printf( wxT( "## Project schematic snapshot\nFile: %s\nSheets: %d; components: %zu; "
+                    "nets: %zu; pins: %d; normalized passive values: %d\n\n" ),
+              m_frame->Schematic().GetFileName(), m_model.SheetCount(),
+              m_model.Symbols().size(), m_model.Nets().size(), m_model.PinCount(),
+              m_model.ParsedValueCount() );
 
-    // Categorize components for inverter review
-    struct CompInfo {
-        wxString ref, value, footprint, libId;
-        std::vector<wxString> pinDesc;
-    };
-
-    std::vector<CompInfo> powerSemi, drivers, controlIc, magnetics, connectors, other;
-    std::map<wxString, std::vector<wxString>> powerNets;
-    int totalComps = 0, totalPins = 0;
-
-    for( auto& sp : sch.Hierarchy() )
+    s += wxT( "## Components (complete project, resolved per hierarchical instance)\n" );
+    for( const auto& [key, component] : m_model.Symbols() )
     {
-        SCH_SCREEN* sc = sp.LastScreen();
-        if( !sc )
-            continue;
+        s += wxString::Format( wxT( "- %s | value=%s" ), component.ref, component.value );
+        if( component.parsedValue.parsed )
+            s += wxT( " | normalized=" ) + component.parsedValue.normalized;
+        s += wxString::Format( wxT( " | footprint=%s | library=%s | sheet=%s | pins=%zu" ),
+                               component.footprint, component.libId, component.sheetPath,
+                               component.pins.size() );
+        if( component.dnp )
+            s += wxT( " | DNP" );
+        if( component.excludedFromBom )
+            s += wxT( " | excluded-from-BOM" );
+        s += wxT( "\n" );
 
-        for( SCH_ITEM* item : sc->Items() )
+        for( const auto& [name, value] : component.fields )
         {
-            if( item->Type() != SCH_SYMBOL_T )
-                continue;
-
-            SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
-            wxString ref = sym->GetField( FIELD_T::REFERENCE )->GetText();
-            wxString val = sym->GetField( FIELD_T::VALUE )->GetText();
-            wxString fp  = sym->GetField( FIELD_T::FOOTPRINT )->GetText();
-            wxString libId = sym->GetSymbolIDAsString();
-            wxString refPrefix = ref.Left( 1 ).Upper();
-
-            CompInfo ci;
-            ci.ref = ref;
-            ci.value = val;
-            ci.footprint = fp;
-            ci.libId = libId;
-
-            for( SCH_PIN* pin : sym->GetPins( &sp ) )
-            {
-                wxString pnum  = pin->GetNumber();
-                wxString pname = pin->GetName();
-                wxString pnet  = pin->GetDefaultNetName( sp );
-                wxString ptype = pin->GetElectricalTypeName();
-
-                ci.pinDesc.push_back( wxString::Format( wxT( "%s:%s→%s" ),
-                                                        pnum, pname, pnet ) );
-
-                if( ptype.Lower().Contains( wxT( "power" ) )
-                    || pnet.Upper().Contains( wxT( "VCC" ) )
-                    || pnet.Upper().Contains( wxT( "VDC" ) )
-                    || pnet.Upper().Contains( wxT( "GND" ) )
-                    || pnet.Upper().Contains( wxT( "VBUS" ) )
-                    || pnet.Upper().Contains( wxT( "+15V" ) )
-                    || pnet.Upper().Contains( wxT( "-15V" ) )
-                    || pnet.Upper().Contains( wxT( "HV+" ) )
-                    || pnet.Upper().Contains( wxT( "HV-" ) ) )
-                {
-                    powerNets[pnet].push_back(
-                            wxString::Format( wxT( "%s.%s" ), ref, pnum ) );
-                }
-
-                totalPins++;
-            }
-
-            totalComps++;
-
-            if( refPrefix == wxT( "Q" ) || refPrefix == wxT( "M" )
-                || libId.Lower().Contains( wxT( "mosfet" ) )
-                || libId.Lower().Contains( wxT( "igbt" ) ) )
-                powerSemi.push_back( ci );
-            else if( refPrefix == wxT( "T" ) || refPrefix == wxT( "L" )
-                     || libId.Lower().Contains( wxT( "transformer" ) )
-                     || libId.Lower().Contains( wxT( "inductor" ) ) )
-                magnetics.push_back( ci );
-            else if( refPrefix == wxT( "U" ) || refPrefix == wxT( "IC" ) )
-            {
-                if( libId.Lower().Contains( wxT( "driver" ) )
-                    || libId.Lower().Contains( wxT( "ir21" ) )
-                    || libId.Lower().Contains( wxT( "ir20" ) ) )
-                    drivers.push_back( ci );
-                else
-                    controlIc.push_back( ci );
-            }
-            else if( refPrefix == wxT( "J" ) || refPrefix == wxT( "P" ) )
-                connectors.push_back( ci );
-            else
-                other.push_back( ci );
+            if( name.CmpNoCase( wxT( "Reference" ) ) != 0
+                && name.CmpNoCase( wxT( "Value" ) ) != 0
+                && name.CmpNoCase( wxT( "Footprint" ) ) != 0 )
+                s += wxString::Format( wxT( "  field[%s]=%s\n" ), name, value );
         }
     }
 
-    // Count nets
-    std::set<wxString> netNames;
-    for( auto& sp : sch.Hierarchy() )
+    s += wxT( "\n## Complete net connectivity\n" );
+    for( const auto& [name, net] : m_model.Nets() )
     {
-        SCH_SCREEN* sc = sp.LastScreen();
-        if( !sc ) continue;
-        for( SCH_ITEM* item : sc->Items() )
-        {
-            if( item->Type() != SCH_SYMBOL_T ) continue;
-            SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
-            for( SCH_PIN* pin : sym->GetPins( &sp ) )
-                netNames.insert( pin->GetDefaultNetName( sp ) );
-        }
+        s += wxString::Format( wxT( "- %s (%zu): " ), name, net.pins.size() );
+        for( const AI_SCHEMATIC_PIN& pin : net.pins )
+            s += wxString::Format( wxT( "%s.%s:%s[%s]@%s%s; " ), pin.ref, pin.number,
+                                   pin.name, pin.canonicalType, pin.sheet,
+                                   pin.dnp ? wxT( "(DNP)" ) : wxEmptyString );
+        s += wxT( "\n" );
     }
 
-    s.Printf( wxT( "## 原理图概览\n文件: %s\n元件: %d 个, 网络: %d 个, 引脚: %d 个\n\n" ),
-              sch.GetFileName(), totalComps, (int) netNames.size(), totalPins );
-
-    auto fmtComps = []( const wxString& title, const std::vector<CompInfo>& comps,
-                        int maxPins = 6 ) -> wxString
+    s += wxT( "\n## Deterministic pre-check findings\n" );
+    if( m_model.Findings().empty() )
+        s += wxT( "No deterministic finding. This does not prove the design is correct.\n" );
+    else
     {
-        if( comps.empty() ) return wxEmptyString;
-        wxString r = wxT( "### " ) + title + wxT( "\n" );
-        for( auto& c : comps )
+        for( const AI_SCHEMATIC_FINDING& finding : m_model.Findings() )
         {
-            r += wxString::Format( wxT( "- %s (%s) FP:%s " ),
-                                   c.ref, c.value, c.footprint );
-            int shown = 0;
-            for( auto& pd : c.pinDesc )
-            {
-                if( shown++ >= maxPins ) { r += wxT( "..." ); break; }
-                r += wxT( "[" ) + pd + wxT( "] " );
-            }
-            r += wxT( "\n" );
+            s += wxString::Format( wxT( "- [%s] [%s] %s: %s Recommendation: %s\n" ),
+                                   finding.severity, finding.rule, finding.location,
+                                   finding.evidence, finding.recommendation );
         }
-        return r;
-    };
-
-    s += fmtComps( _( "功率半导体" ), powerSemi, 4 );
-    s += fmtComps( _( "驱动IC" ), drivers, 8 );
-    s += fmtComps( _( "控制IC" ), controlIc, 6 );
-    s += fmtComps( _( "磁性元件" ), magnetics, 6 );
-    s += fmtComps( _( "连接器" ), connectors, 4 );
-
-    if( !powerNets.empty() )
-    {
-        s += wxT( "\n### 电源网络\n" );
-        for( auto& [net, pins] : powerNets )
-        {
-            s += wxString::Format( wxT( "- %s (%d引脚): " ), net, (int) pins.size() );
-            int pc = 0;
-            for( auto& p : pins )
-            {
-                if( pc++ >= 10 ) { s += wxT( "..." ); break; }
-                s += p + wxT( " " );
-            }
-            s += wxT( "\n" );
-        }
-    }
-
-    if( !other.empty() )
-    {
-        std::map<wxString, int> typeCount;
-        for( auto& c : other )
-        {
-            wxString prefix = c.ref;
-            while( prefix.length() > 0 && wxIsdigit( prefix.Last() ) )
-                prefix.RemoveLast();
-            typeCount[prefix]++;
-        }
-        s += wxT( "\n### 其他器件统计\n" );
-        for( auto& [prefix, count] : typeCount )
-            s += wxString::Format( wxT( "- %s: %d 个\n" ), prefix, count );
     }
 
     return s;
@@ -636,6 +540,8 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdHelp() const
               "  找 <位号>      — 查找元件详情（如：找 U1）\n"
               "  网 <网络名>     — 查看网络连接（如：网 VCC）\n"
               "  脚 <位号> <脚号> — 查看引脚信息（如：脚 U1 1）\n"
+              "  追踪 <位号>    — 查看元件及一跳相邻元件（如：追踪 U1）\n"
+              "  检查           — 显示确定性预检查结果\n"
               "  概览            — 原理图统计摘要\n"
               "  帮助            — 显示此帮助\n\n"
               "其他输入将发送给 AI 大模型分析。" );
@@ -644,60 +550,56 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdHelp() const
 
 wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdSummary() const
 {
-    int pinCount = 0;
-    for( auto& [k, v] : m_sym )
-        pinCount += (int) v.pins.size();
-
     wxString s;
-    s.Printf( _( "原理图概览：\n  图纸：%d 页\n  元件：%d 个\n  网络：%d 个\n  引脚：%d 个" ),
-              (int) m_frame->Schematic().Hierarchy().size(),
-              (int) m_sym.size(), (int) m_net.size(), pinCount );
+    s.Printf( _( "原理图概览：\n  图纸：%d 页\n  元件实例：%d 个\n  网络：%d 个\n"
+                 "  引脚：%d 个\n  可解析无源参数：%d 个\n  确定性检查结果：%d 条" ),
+              m_model.SheetCount(), static_cast<int>( m_model.Symbols().size() ),
+              static_cast<int>( m_model.Nets().size() ), m_model.PinCount(),
+              m_model.ParsedValueCount(), static_cast<int>( m_model.Findings().size() ) );
     return s;
 }
 
 
 wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdFind( const wxString& aRef ) const
 {
-    auto it = m_sym.find( aRef.Upper() );
-    if( it == m_sym.end() )
+    const AI_SCHEMATIC_SYMBOL* symbol = m_model.FindSymbol( aRef );
+    if( !symbol )
         return wxString::Format( _( "找不到元件 '%s'。" ), aRef );
 
-    auto& cs = it->second;
     wxString r;
-    r.Printf( wxT( "%s: %s\n  封装: %s\n  引脚: %d 个\n" ),
-              cs.ref, cs.value,
-              cs.footprint.IsEmpty() ? _( "无" ) : cs.footprint,
-              (int) cs.pins.size() );
+    r.Printf( wxT( "%s: %s\n  原理图页: %s\n  器件库: %s\n  封装: %s\n"
+                   "  数据手册: %s\n  DNP: %s\n  引脚: %zu 个\n" ),
+              symbol->ref, symbol->value, symbol->sheetPath, symbol->libId,
+              symbol->footprint.IsEmpty() ? _( "无" ) : symbol->footprint,
+              symbol->datasheet.IsEmpty() ? _( "无" ) : symbol->datasheet,
+              symbol->dnp ? _( "是" ) : _( "否" ), symbol->pins.size() );
 
-    for( auto& p : cs.pins )
-        r += wxString::Format( wxT( "  %s %-12s [%-8s] → %s\n" ),
-                               p.number, p.name, p.type, p.net );
+    if( symbol->parsedValue.parsed )
+        r += _( "  规范化参数: " ) + symbol->parsedValue.normalized + wxT( "\n" );
+
+    for( const auto& [name, value] : symbol->fields )
+        r += wxString::Format( wxT( "  字段 %s: %s\n" ), name, value );
+
+    for( const AI_SCHEMATIC_PIN& pin : symbol->pins )
+        r += wxString::Format( wxT( "  %s %-12s [%-12s] → %s\n" ), pin.number,
+                               pin.name, pin.canonicalType, pin.net );
     return r;
 }
 
 
 wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdNet( const wxString& aName ) const
 {
-    auto it = m_net.find( aName );
-    if( it == m_net.end() )
+    const AI_SCHEMATIC_NET* net = m_model.FindNet( aName );
+    if( !net )
         return wxString::Format( _( "找不到网络 '%s'。" ), aName );
 
-    auto& net = it->second;
     wxString r;
-    r.Printf( _( "网络 %s: %d 个引脚\n" ), net.name, (int) net.pins.size() );
+    r.Printf( _( "网络 %s: %d 个引脚\n" ), net->name,
+              static_cast<int>( net->pins.size() ) );
 
-    int shown = 0;
-    for( auto& [rk, pins] : net.pinsByRef )
-    {
-        wxString dr = m_sym.count( rk ) ? m_sym.at( rk ).ref : rk;
-        for( auto& p : pins )
-        {
-            if( shown++ >= 20 ) break;
-            r += wxString::Format( wxT( "  %s.%s %-12s [%s]\n" ),
-                                   dr, p.number, p.name, p.type );
-        }
-        if( shown >= 20 ) break;
-    }
+    for( const AI_SCHEMATIC_PIN& pin : net->pins )
+        r += wxString::Format( wxT( "  %s.%s %-12s [%-12s] 页:%s\n" ), pin.ref,
+                               pin.number, pin.name, pin.canonicalType, pin.sheet );
     return r;
 }
 
@@ -705,21 +607,68 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdNet( const wxString& aName ) const
 wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdPin( const wxString& aRef,
                                               const wxString& aNum ) const
 {
-    auto it = m_sym.find( aRef.Upper() );
-    if( it == m_sym.end() )
+    const AI_SCHEMATIC_SYMBOL* symbol = m_model.FindSymbol( aRef );
+    if( !symbol )
         return wxString::Format( _( "找不到元件 '%s'。" ), aRef );
 
-    for( auto& p : it->second.pins )
+    for( const AI_SCHEMATIC_PIN& pin : symbol->pins )
     {
-        if( p.number == aNum )
+        if( pin.number == aNum )
         {
             return wxString::Format( wxT( "%s 脚 %s:\n  名称: %s\n  类型: %s\n  网络: %s" ),
-                                     it->second.ref, p.number,
-                                     p.name, p.type, p.net );
+                                     symbol->ref, pin.number, pin.name,
+                                     pin.canonicalType, pin.net );
         }
     }
 
-    return wxString::Format( _("%s 没有 %s 脚。" ), it->second.ref, aNum );
+    return wxString::Format( _( "%s 没有 %s 脚。" ), symbol->ref, aNum );
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdTrace( const wxString& aRef ) const
+{
+    const AI_SCHEMATIC_SYMBOL* symbol = m_model.FindSymbol( aRef );
+    if( !symbol )
+        return wxString::Format( _( "找不到元件 '%s'。" ), aRef );
+
+    wxString result = wxString::Format( _( "%s 的一跳连接：\n" ), symbol->ref );
+    for( const AI_SCHEMATIC_PIN& sourcePin : symbol->pins )
+    {
+        result += wxString::Format( wxT( "  %s.%s → %s\n" ), symbol->ref,
+                                    sourcePin.number, sourcePin.net );
+        const AI_SCHEMATIC_NET* net = m_model.FindNet( sourcePin.net );
+        if( !net )
+            continue;
+
+        for( const AI_SCHEMATIC_PIN& endpoint : net->pins )
+        {
+            if( endpoint.ref.CmpNoCase( symbol->ref ) != 0 )
+                result += wxString::Format( wxT( "    ↳ %s.%s %s [%s] 页:%s\n" ),
+                                            endpoint.ref, endpoint.number, endpoint.name,
+                                            endpoint.canonicalType, endpoint.sheet );
+        }
+    }
+
+    return result;
+}
+
+
+wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdReview() const
+{
+    if( m_model.Findings().empty() )
+        return _( "确定性预检查未发现问题。这不代表设计一定正确，仍需结合设计要求评审。" );
+
+    wxString result;
+    result.Printf( _( "确定性预检查：%d 条结果\n" ),
+                   static_cast<int>( m_model.Findings().size() ) );
+    for( const AI_SCHEMATIC_FINDING& finding : m_model.Findings() )
+    {
+        result += wxString::Format( wxT( "[%s] [%s] %s\n  证据: %s\n  建议: %s\n" ),
+                                    finding.severity, finding.rule, finding.location,
+                                    finding.evidence, finding.recommendation );
+    }
+
+    return result;
 }
 
 
@@ -727,51 +676,7 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdPin( const wxString& aRef,
 
 void DIALOG_AI_SCHEMATIC_REVIEW::rebuildCache() const
 {
-    m_sym.clear();
-    m_net.clear();
-
-    for( auto& sp : m_frame->Schematic().Hierarchy() )
-    {
-        SCH_SCREEN* sc = sp.LastScreen();
-        if( !sc )
-            continue;
-
-        for( SCH_ITEM* item : sc->Items() )
-        {
-            if( item->Type() != SCH_SYMBOL_T )
-                continue;
-
-            SCH_SYMBOL* sym = static_cast<SCH_SYMBOL*>( item );
-            wxString ref = sym->GetField( FIELD_T::REFERENCE )->GetText();
-            wxString key = ref.Upper();
-            if( ref.StartsWith( wxT( "#PWR" ) ) )
-                key = sym->GetField( FIELD_T::VALUE )->GetText().Upper();
-
-            CachedSymbol cs;
-            cs.ref       = ref;
-            cs.value     = sym->GetField( FIELD_T::VALUE )->GetText();
-            cs.footprint = sym->GetField( FIELD_T::FOOTPRINT )->GetText();
-            cs.libId     = sym->GetSymbolIDAsString();
-            cs.sheet     = sp.GetPageNumber();
-            cs.unitCount = sym->GetUnitCount();
-
-            for( SCH_PIN* pin : sym->GetPins( &sp ) )
-            {
-                CachedPin cp;
-                cp.number = pin->GetNumber();
-                cp.name   = pin->GetName();
-                cp.type   = pin->GetElectricalTypeName();
-                cp.net    = pin->GetDefaultNetName( sp );
-                cs.pins.push_back( cp );
-
-                m_net[cp.net].name = cp.net;
-                m_net[cp.net].pins.push_back( cp );
-                m_net[cp.net].pinsByRef[key].push_back( cp );
-            }
-
-            m_sym[key] = cs;
-        }
-    }
+    m_model.Rebuild( m_frame->Schematic() );
 }
 
 
@@ -803,7 +708,12 @@ nlohmann::json DIALOG_AI_SCHEMATIC_REVIEW::sch_extractExtensions( SCHEMATIC* aSc
             for( auto* pin : sym->GetPins( &sh ) )
             {
                 tp++;
-                wxString net = pin->GetDefaultNetName( sh );
+                wxString net;
+                if( SCH_CONNECTION* connection = pin->Connection( &sh ) )
+                    net = connection->Name();
+
+                if( net.IsEmpty() || net == wxT( "<NO NET>" ) )
+                    net = pin->GetDefaultNetName( sh );
                 bool isPwr = pin->GetElectricalTypeName().Lower()
                              .Contains( wxT( "power" ) );
 

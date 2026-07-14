@@ -7,9 +7,8 @@
 #include <ai/ai_knowledge_base.h>
 #include <ai/ai_review_templates.h>
 #include <dialog_shim.h>
+#include "schematic_ai_model.h"
 #include <nlohmann/json.hpp>
-#include <map>
-#include <vector>
 #include <wx/stattext.h>
 #include <wx/string.h>
 #include <wx/timer.h>
@@ -17,26 +16,6 @@
 class AI_CHAT_PANEL;
 class SCH_EDIT_FRAME;
 class wxStaticText;
-
-struct CachedPin
-{
-    wxString number, name, type, net;
-};
-
-struct CachedSymbol
-{
-    wxString ref, value, footprint, libId, sheet;
-    int unitCount = 0;
-    std::vector<CachedPin> pins;
-};
-
-struct CachedNet
-{
-    wxString name;
-    std::vector<CachedPin> pins;
-    std::map<wxString, std::vector<CachedPin>> pinsByRef;
-};
-
 
 class DIALOG_AI_SCHEMATIC_REVIEW : public DIALOG_SHIM
 {
@@ -66,9 +45,10 @@ private:
     wxString cmdFind( const wxString& aRef ) const;
     wxString cmdNet( const wxString& aName ) const;
     wxString cmdPin( const wxString& aRef, const wxString& aNum ) const;
+    wxString cmdTrace( const wxString& aRef ) const;
+    wxString cmdReview() const;
 
-    mutable std::map<wxString, CachedSymbol> m_sym;
-    mutable std::map<wxString, CachedNet>    m_net;
+    mutable SCHEMATIC_AI_MODEL m_model;
 
     AI_CHAT_PANEL*    m_chatPanel;
     wxStaticText*     m_statsLabel = nullptr;
