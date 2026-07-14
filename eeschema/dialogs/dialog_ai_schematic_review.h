@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 #include <map>
 #include <vector>
+#include <wx/stattext.h>
 #include <wx/string.h>
 
 class AI_CHAT_PANEL;
@@ -53,8 +54,8 @@ private:
     bool preprocessInput( const wxString& aInput );
     wxString buildContext() const;
     wxString systemPrompt( const wxString& aQuery ) const;
-    void updateStats();
-    void rebuildCache();
+    void updateStats() const;
+    void rebuildCache() const;
 
     static nlohmann::json sch_extractExtensions( SCHEMATIC* aSch );
 
@@ -64,11 +65,11 @@ private:
     wxString cmdNet( const wxString& aName ) const;
     wxString cmdPin( const wxString& aRef, const wxString& aNum ) const;
 
-    std::map<wxString, CachedSymbol> m_sym;
-    std::map<wxString, CachedNet>    m_net;
+    mutable std::map<wxString, CachedSymbol> m_sym;
+    mutable std::map<wxString, CachedNet>    m_net;
 
     AI_CHAT_PANEL*    m_chatPanel;
-    wxStaticText*     m_statsLabel;
+    wxStaticText*     m_statsLabel = nullptr;
     SCH_EDIT_FRAME*   m_frame;
     AI_KNOWLEDGE_BASE m_kb;
     wxArrayString     m_activeTemplates;

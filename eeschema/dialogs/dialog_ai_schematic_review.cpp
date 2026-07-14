@@ -51,6 +51,11 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     titleLabel->SetFont( titleLabel->GetFont().Bold().Scaled( 1.2 ) );
     row1->Add( titleLabel, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12 );
 
+    m_statsLabel = new wxStaticText( toolbar, wxID_ANY, wxEmptyString );
+    m_statsLabel->SetForegroundColour( wxColour( 100, 116, 139 ) );
+    m_statsLabel->SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
+    row1->Add( m_statsLabel, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 16 );
+
     row1->AddStretchSpacer();
 
     auto makeBtn = [&]( const wxString& label, auto handler ) -> wxButton*
@@ -312,8 +317,10 @@ void DIALOG_AI_SCHEMATIC_REVIEW::onClear( wxCommandEvent& )
 
 // ===== Stats =====
 
-void DIALOG_AI_SCHEMATIC_REVIEW::updateStats()
+void DIALOG_AI_SCHEMATIC_REVIEW::updateStats() const
 {
+    if( !m_statsLabel )
+        return;
     int pinCount = 0;
     for( auto& [k, v] : m_sym )
         pinCount += (int) v.pins.size();
@@ -321,6 +328,7 @@ void DIALOG_AI_SCHEMATIC_REVIEW::updateStats()
     m_statsLabel->SetLabel( wxString::Format(
         _( "%d 元件 | %d 网络 | %d 引脚" ),
         (int) m_sym.size(), (int) m_net.size(), pinCount ) );
+    m_statsLabel->GetParent()->Layout();
 }
 
 
@@ -392,6 +400,10 @@ bool DIALOG_AI_SCHEMATIC_REVIEW::preprocessInput( const wxString& aInput )
 
 wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt( const wxString& aQuery ) const
 {
+    // Always refresh cache — picks up changes to the schematic since last message
+    rebuildCache();
+    updateStats();
+
     wxString p;
 
     p += _( "你是一位资深逆变器硬件工程师，精通功率电子拓扑设计、"
@@ -698,7 +710,7 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdPin( const wxString& aRef,
 
 // ===== Cache rebuild =====
 
-void DIALOG_AI_SCHEMATIC_REVIEW::rebuildCache()
+void DIALOG_AI_SCHEMATIC_REVIEW::rebuildCache() const
 {
     m_sym.clear();
     m_net.clear();
