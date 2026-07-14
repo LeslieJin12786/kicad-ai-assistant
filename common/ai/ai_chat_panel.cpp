@@ -13,6 +13,7 @@
 #include <wx/gdicmn.h>
 #include <wx/richtext/richtextctrl.h>
 #include <wx/scrolwin.h>
+#include <wx/clipbrd.h>
 #include <wx/settings.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
@@ -178,7 +179,7 @@ public:
     AI_CHAT_BUBBLE( wxWindow* aParent, const wxString& aRole, const wxString& aMsg,
                     const std::vector<wxBitmap>& aImages = {} )
         : wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxFULL_REPAINT_ON_RESIZE ),
-          m_role( aRole ), m_msg( aMsg ), m_images( aImages ), m_highlightFrames( 4 )
+          m_role( aRole ), m_msg( aMsg ), m_highlightFrames( 4 ), m_images( aImages )
     {
         SetBackgroundStyle( wxBG_STYLE_PAINT );
         Bind( wxEVT_PAINT, &AI_CHAT_BUBBLE::OnPaint, this );
@@ -187,15 +188,19 @@ public:
         m_isUser = ( aRole == wxT( "You" ) );
         m_time = wxDateTime::Now().Format( wxT( "%H:%M" ) );
 
-        // 初始化高度计算
+        m_text = new wxRichTextCtrl( this, wxID_ANY, wxEmptyString,
+                                     wxDefaultPosition, wxDefaultSize,
+                                     wxRE_READONLY | wxBORDER_NONE );
+        m_text->ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_NEVER );
+        m_text->SetBackgroundColour( m_isUser ? C_USER_BUBBLE : C_AI_BUBBLE );
+        m_text->SetFont( wxFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
+        m_text->SetForegroundColour( m_isUser ? C_TEXT_WHITE : C_TEXT );
+        m_text->Bind( wxEVT_RIGHT_DOWN, &AI_CHAT_BUBBLE::OnRightClick, this );
+
+        ApplyContent( m_msg );
         RecalcHeight();
     }
 
-    /// Recalculates height/layout every call -- needed for correctness (the bubble's
-    /// window must resize to fit growing text, or OnPaint's content gets clipped).
-    /// Callers that already know a broader Layout()/FitInside() pass will follow
-    /// (e.g. AI_CHAT_PANEL::onTimer) can skip the parent Layout() below via
-    /// SetMessageNoLayout() to avoid doing it twice per tick.
     void SetMessage( const wxString& aMsg )
     {
         SetMessageNoLayout( aMsg );
@@ -206,7 +211,7 @@ public:
     void SetMessageNoLayout( const wxString& aMsg )
     {
         m_msg = aMsg;
-        m_layoutWidth = -1;   // invalidate layout cache
+        ApplyContent( aMsg );
         RecalcHeight();
         Refresh();
     }
@@ -214,168 +219,192 @@ public:
     wxString GetMessage() const { return m_msg; }
     wxString GetRole() const { return m_role; }
 
-    // Build (or return cached) full layout: parsed markdown + wrapped text lines
-    // + content height + bubble height.  OnPaint reads from this cache --
-    // no text measurement happens during repaint, which fixes both the
-    // overflow bug (RecalcHeight & OnPaint always agree on heights) and the
-    // scroll-lag problem (Wrap() is called only on resize / content change).
-    struct BubbleLayout
-    {
-        int                         bh = 0;
-        int                         imgH = 0;
-        std::vector<MDElement>      parsed;
-        std::vector<wxArrayString>  lines;
-    };
-    mutable BubbleLayout m_layout;
-    mutable int          m_layoutWidth = -1;
-
-    BubbleLayout& GetLayout()
-    {
-        int availW = MaxW() - 14 * 2;  // pad=14
-        if( availW <= 0 ) availW = 300;
-
-        if( m_layoutWidth != availW )
-        {
-            wxMemoryDC dc;  // memory DC: metrics consistent with paint
-            m_layout.parsed = parseMarkdown( m_msg );
-            m_layout.imgH   = ImagesHeight( availW );
-            int h = m_layout.imgH;
-            m_layout.lines.clear();
-            m_layout.lines.reserve( m_layout.parsed.size() );
-
-            for( const auto& el : m_layout.parsed )
-            {
-                wxArrayString wrapped;
-                h += TopPad( el.type );
-
-                if( el.type == MDType::BLANK )
-                {
-                    h += 6;
-                    m_layout.lines.push_back( wrapped );
-                    continue;
-                }
-
-                dc.SetFont( GetFont( FontSz( el.type ), IsHead( el.type ) ) );
-                int elW = availW;
-                if( el.type == MDType::BULLET )
-                {
-                    int tw, th; dc.GetTextExtent( wxT( "• " ), &tw, &th );
-                    elW -= tw;
-                }
-                else if( el.type == MDType::NUMBER )
-                {
-                    int tw, th;
-                    wxString ns = wxString::Format( wxT( "%d. " ), el.num );
-                    dc.GetTextExtent( ns, &tw, &th );
-                    elW -= tw;
-                }
-
-                wrapped = Wrap( dc, el.text, elW );
-                if( wrapped.IsEmpty() )
-                    wrapped.Add( wxEmptyString );
-                h += (int) wrapped.GetCount() * LineH( el.type );
-                m_layout.lines.push_back( wrapped );
-            }
-
-            int bh = wxMax( h + 14 * 2, 36 );  // pad=14, av=36
-            dc.SetFont( GetFont( 8 ) );
-            int tw, th;
-            dc.GetTextExtent( m_time, &tw, &th );
-            int timeH = 10 + th + 8;
-            m_layout.bh = bh;
-            m_layout.imgH = m_layout.imgH;
-            m_layoutWidth = availW;
-
-            SetMinSize( wxSize( -1, 12 + bh + timeH ) );
-            SetSize( wxSize( -1, 12 + bh + timeH ) );
-        }
-        return m_layout;
-    }
-
 private:
-    wxFont GetFont( int sz, bool bold = false )
+    void ApplyContent( const wxString& aText )
     {
-        return wxFont( sz, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
-                       bold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL );
-    }
+        m_text->Clear();
+        if( aText.IsEmpty() )
+            return;
 
-    int LineH( MDType t ) { return t==MDType::H1?18: t==MDType::H2?16: t==MDType::H3?14: 14; }
-    int FontSz( MDType t ) { return t==MDType::H1?14: t==MDType::H2?13: t==MDType::H3?12: 10; }
-    bool IsHead( MDType t ) { return t==MDType::H1||t==MDType::H2||t==MDType::H3; }
-    int TopPad( MDType t ) { return IsHead(t)?12: 2; }
+        wxFont baseFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL );
+        wxFont boldFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
+        wxFont h1Font( 16, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
+        wxFont h2Font( 14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
+        wxFont h3Font( 12, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
+        wxFont codeFont( 9, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL );
+        wxColour fg = m_isUser ? C_TEXT_WHITE : C_TEXT;
+        wxColour muted = m_isUser ? wxColour( 220, 220, 230 ) : C_TEXT_SUBTLE;
 
-    int MaxW() const
-    {
-        int w = GetClientSize().x;
-        return w<=0?300: wxMin(w-20-40, (int)(w*0.80));
-    }
+        wxStringTokenizer tok( aText, wxT( "\n" ), wxTOKEN_RET_EMPTY );
+        bool inCode = false;
+        wxString codeBuf;
 
-    static wxArrayString Wrap( wxDC& dc, const wxString& txt, int maxW )
-    {
-        wxArrayString r;
-        if( txt.IsEmpty() ) { r.Add(wxEmptyString); return r; }
-        int pos = 0;
-        while( pos < (int)txt.length() )
+        while( tok.HasMoreTokens() )
         {
-            int nl = txt.find('\n',pos);
-            wxString ln;
-            if( nl==wxNOT_FOUND ) { ln=txt.Mid(pos); pos=(int)txt.length(); }
-            else { ln=txt.Mid(pos,nl-pos); pos=nl+1; }
-            while( !ln.IsEmpty() )
+            wxString line = tok.GetNextToken();
+
+            if( line.StartsWith( wxT( "```" ) ) )
             {
-                int lo=1, hi=(int)ln.length(), best=1;
-                while( lo<=hi )
+                if( inCode )
                 {
-                    int mid=(lo+hi)/2, tw,th;
-                    dc.GetTextExtent(ln.Left(mid),&tw,&th);
-                    if( tw<=maxW ) { best=mid; lo=mid+1; } else { hi=mid-1; }
+                    if( !codeBuf.IsEmpty() )
+                    {
+                        m_text->SetDefaultStyle( wxTextAttr( muted, wxColour( 30, 30, 35 ), codeFont ) );
+                        m_text->WriteText( codeBuf.Trim() + wxT( "\n" ) );
+                        codeBuf.Clear();
+                    }
+                    inCode = false;
                 }
-                r.Add(ln.Left(best));
-                ln = ln.Mid(best);
+                else { inCode = true; }
+                continue;
+            }
+
+            if( inCode ) { codeBuf += line + wxT( "\n" ); continue; }
+
+            if( line.StartsWith( wxT( "### " ) ) )
+            {
+                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, h3Font ) );
+                m_text->WriteText( line.Mid( 4 ) + wxT( "\n\n" ) );
+            }
+            else if( line.StartsWith( wxT( "## " ) ) )
+            {
+                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, h2Font ) );
+                m_text->WriteText( line.Mid( 3 ) + wxT( "\n\n" ) );
+            }
+            else if( line.StartsWith( wxT( "# " ) ) )
+            {
+                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, h1Font ) );
+                m_text->WriteText( line.Mid( 2 ) + wxT( "\n\n" ) );
+            }
+            else if( line.StartsWith( wxT( "- " ) ) || line.StartsWith( wxT( "* " ) ) )
+            {
+                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, baseFont ) );
+                m_text->WriteText( wxT( "  " ) + line + wxT( "\n" ) );
+            }
+            else if( line.IsEmpty() || line.Strip().IsEmpty() )
+            {
+                m_text->Newline();
+            }
+            else
+            {
+                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, baseFont ) );
+                m_text->WriteText( line + wxT( "\n" ) );
             }
         }
-        if( r.IsEmpty() ) r.Add(wxEmptyString);
-        return r;
+
+        if( inCode && !codeBuf.IsEmpty() )
+        {
+            m_text->SetDefaultStyle( wxTextAttr( muted, wxColour( 30, 30, 35 ), codeFont ) );
+            m_text->WriteText( codeBuf.Trim() );
+        }
     }
 
-    // Total height of the stacked image row (0 if no images), including the gap
-    // before the text content that follows.
-    int ImagesHeight( int aMaxW ) const
+    void OnRightClick( wxMouseEvent& )
     {
-        if( m_images.empty() )
-            return 0;
-
-        int h = 0;
-        for( const auto& bmp : m_images )
+        wxMenu menu;
+        menu.Append( 1, _( "复制全部" ) );
+        menu.Bind( wxEVT_MENU, [this]( wxCommandEvent& )
         {
-            if( !bmp.IsOk() )
-                continue;
-            int iw = bmp.GetWidth(), ih = bmp.GetHeight();
-            if( iw > aMaxW && iw > 0 )
-                ih = ih * aMaxW / iw;
-            h += ih + 6;
-        }
-        return h;
+            if( wxTheClipboard->Open() )
+            {
+                wxTheClipboard->SetData( new wxTextDataObject( m_msg ) );
+                wxTheClipboard->Close();
+            }
+        }, 1 );
+        PopupMenu( &menu );
     }
 
     void RecalcHeight()
     {
-        // GetLayout() recalculates layout when width/content changed
-        GetLayout();
+        if( m_inRecalc || !m_text )
+            return;
+
+        m_inRecalc = true;
+        int av = 36, pad = 14, mar = 12;
+        int w = GetClientSize().x;
+        if( w <= 0 ) w = 400;
+        int maxW = wxMax( 120, wxMin( w - 20 - 40, (int)( w * 0.80 ) ) );
+        int textW = wxMax( 80, maxW - pad * 2 );
+        int bx = m_isUser ? w - mar - maxW : mar + av + 12;
+        int by = 12;
+
+        int imgH = 0;
+        for( const auto& bmp : m_images )
+        {
+            if( !bmp.IsOk() ) continue;
+            int ih = bmp.GetHeight();
+            if( bmp.GetWidth() > textW && bmp.GetWidth() > 0 )
+                ih = ih * textW / bmp.GetWidth();
+            imgH += ih + 6;
+        }
+
+        int textX = bx + pad;
+        int textY = by + pad + imgH;
+
+        // GetBestSize() is a control recommendation and does not include the full wrapped
+        // document. Force the rich-text buffer to lay out at the actual content width, then
+        // use its cached document height so the bubble grows naturally with every line.
+        m_text->SetSize( textX, textY, textW, wxMax( 1, m_textHeight ) );
+        m_text->Invalidate();
+        m_text->LayoutContent( false );
+        int textBestH = wxMax( 20, m_text->GetBuffer().GetCachedSize().y + 4 );
+        m_textHeight = textBestH;
+
+        int bh = wxMax( imgH + textBestH + pad * 2, av );
+        m_bubbleHeight = bh;
+        m_text->SetSize( textX, textY, textW, textBestH );
+
+        wxClientDC dc( this );
+        dc.SetFont( wxFont( 8, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
+        int tw, th;
+        dc.GetTextExtent( m_time, &tw, &th );
+        int timeH = 10 + th + 8;
+
+        int totalH = 12 + bh + timeH;
+        m_lastTotalHeight = totalH;
+        SetMinSize( wxSize( -1, totalH ) );
+        SetSize( GetSize().x, totalH );
+        m_inRecalc = false;
     }
 
-    void OnSize( wxSizeEvent& ) { RecalcHeight(); }
+    void OnSize( wxSizeEvent& evt )
+    {
+        int previousHeight = m_lastTotalHeight;
+        RecalcHeight();
+
+        if( previousHeight != m_lastTotalHeight && !m_layoutPending && GetParent() )
+        {
+            m_layoutPending = true;
+            wxWeakRef<AI_CHAT_BUBBLE> self( this );
+            GetParent()->CallAfter( [self]()
+            {
+                AI_CHAT_BUBBLE* bubble = self.get();
+                if( !bubble )
+                    return;
+
+                bubble->m_layoutPending = false;
+                wxWindow* parent = bubble->GetParent();
+                if( parent && parent->GetSizer() )
+                    parent->GetSizer()->Layout();
+
+                if( wxScrolledWindow* view = wxDynamicCast( parent, wxScrolledWindow ) )
+                    view->FitInside();
+            } );
+        }
+
+        evt.Skip();
+    }
 
     void OnPaint( wxPaintEvent& )
     {
         wxAutoBufferedPaintDC dc( this );
         dc.Clear();
-        int w = GetClientSize().x, av=36, mar=12, pad=14;
-        int maxW = MaxW();
-        int bx = m_isUser? w-mar-maxW: mar+av+12, by=12;
+        int w = GetClientSize().x, av = 36, mar = 12, pad = 14;
+        if( w <= 0 ) return;
+        int maxW = wxMax( 120, wxMin( w - 20 - 40, (int)( w * 0.80 ) ) );
+        int bx = m_isUser ? w - mar - maxW : mar + av + 12, by = 12;
 
-        // === Avatar（直接用 GraphicsContext 绘制，确保抗锯齿）===
-        int ax=m_isUser?w-mar-av:mar, ay=12;
+        int ax = m_isUser ? w - mar - av : mar, ay = 12;
         {
             wxGraphicsContext* gc = wxGraphicsContext::Create( dc );
             if( gc )
@@ -385,36 +414,29 @@ private:
                 gc->SetBrush( gc->CreateBrush( wxBrush( avBg ) ) );
                 gc->SetPen( gc->CreatePen( wxPen( C_BG, 2 ) ) );
                 gc->DrawEllipse( ax, ay, av, av );
-
-                // AI图标：抽象脉冲/信号图案（现代简约）
-                int cx = ax + av/2, cy = ay + av/2;
+                int cx = ax + av / 2, cy = ay + av / 2;
                 gc->SetPen( gc->CreatePen( wxPen( C_TEXT_WHITE, 2 ) ) );
                 gc->SetBrush( gc->CreateBrush( wxBrush( *wxTRANSPARENT_BRUSH ) ) );
-
                 if( m_isUser )
                 {
-                    // 用户：实心人形剪影（更高视觉品质）
                     gc->SetPen( *wxTRANSPARENT_PEN );
                     gc->SetBrush( gc->CreateBrush( wxBrush( C_TEXT_WHITE ) ) );
-                    // 头
-                    gc->DrawEllipse( cx-7, cy-9, 14, 14 );
-                    // 身体与肩
-                    gc->DrawEllipse( cx-9, cy+3, 18, 16 );
+                    gc->DrawEllipse( cx - 7, cy - 9, 14, 14 );
+                    gc->DrawEllipse( cx - 9, cy + 3, 18, 16 );
                 }
                 else
                 {
-                    // AI：实心四角星形（更高视觉品质）
                     gc->SetPen( *wxTRANSPARENT_PEN );
                     gc->SetBrush( gc->CreateBrush( wxBrush( C_TEXT_WHITE ) ) );
                     wxGraphicsPath starPath = gc->CreatePath();
-                    starPath.MoveToPoint( cx, cy-14 );
-                    starPath.AddLineToPoint( cx-5, cy-4 );
-                    starPath.AddLineToPoint( cx-14, cy );
-                    starPath.AddLineToPoint( cx-5, cy+4 );
-                    starPath.AddLineToPoint( cx, cy+14 );
-                    starPath.AddLineToPoint( cx+5, cy+4 );
-                    starPath.AddLineToPoint( cx+14, cy );
-                    starPath.AddLineToPoint( cx+5, cy-4 );
+                    starPath.MoveToPoint( cx, cy - 14 );
+                    starPath.AddLineToPoint( cx - 5, cy - 4 );
+                    starPath.AddLineToPoint( cx - 14, cy );
+                    starPath.AddLineToPoint( cx - 5, cy + 4 );
+                    starPath.AddLineToPoint( cx, cy + 14 );
+                    starPath.AddLineToPoint( cx + 5, cy + 4 );
+                    starPath.AddLineToPoint( cx + 14, cy );
+                    starPath.AddLineToPoint( cx + 5, cy - 4 );
                     starPath.CloseSubpath();
                     gc->FillPath( starPath );
                 }
@@ -422,134 +444,83 @@ private:
             }
             else
             {
-                // fallback：普通DC绘制
                 wxColour avBg = m_isUser ? C_AVATAR_USER : C_AVATAR_AI;
-                dc.SetBrush(wxBrush(avBg));
-                dc.SetPen(wxPen(C_BG, 2));
-                dc.DrawCircle(ax+av/2, ay+av/2, av/2);
-                dc.SetTextForeground(C_TEXT_WHITE);
-                dc.SetFont(wxFont(14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD));
-                wxString t = m_isUser?wxT("U"):wxT("AI");
-                int tw,th; dc.GetTextExtent(t,&tw,&th);
-                dc.DrawText(t, ax+(av-tw)/2, ay+(av-th)/2);
+                dc.SetBrush( wxBrush( avBg ) );
+                dc.SetPen( wxPen( C_BG, 2 ) );
+                dc.DrawCircle( ax + av / 2, ay + av / 2, av / 2 );
             }
         }
 
-        // === Use pre-calculated layout (no text measurement during paint) ===
-        const auto& layout = GetLayout();
-        const auto& els = layout.parsed;
-        int imgH = layout.imgH;
-        int bh = layout.bh;
+        int textW2 = maxW - pad * 2;
+        int bh = m_bubbleHeight;
 
-        // === Bubble Shadow ===
         if( m_isUser )
         {
-            // 用户气泡阴影：偏移2px
-            dc.SetBrush(wxBrush(C_SHADOW_USER));
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.DrawRoundedRectangle(bx+2, by+2, maxW, bh, 16);
+            dc.SetBrush( wxBrush( C_SHADOW_USER ) );
+            dc.SetPen( *wxTRANSPARENT_PEN );
+            dc.DrawRoundedRectangle( bx + 2, by + 2, maxW, bh, 16 );
         }
         else
         {
-            // AI气泡阴影：偏移1px
-            dc.SetBrush(wxBrush(C_SHADOW_LIGHT));
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.DrawRoundedRectangle(bx+1, by+1, maxW, bh, 16);
+            dc.SetBrush( wxBrush( C_SHADOW_LIGHT ) );
+            dc.SetPen( *wxTRANSPARENT_PEN );
+            dc.DrawRoundedRectangle( bx + 1, by + 1, maxW, bh, 16 );
         }
 
-        // === Bubble Background ===
-        wxColour bg = m_isUser?C_USER_BUBBLE:C_AI_BUBBLE;
-
-        // 新气泡高亮效果
+        wxColour bg = m_isUser ? C_USER_BUBBLE : C_AI_BUBBLE;
         if( m_highlightFrames > 0 )
         {
             int boost = m_highlightFrames * 8;
-            bg = wxColour(
-                wxMin( 255, bg.Red() + boost ),
-                wxMin( 255, bg.Green() + boost ),
-                wxMin( 255, bg.Blue() + boost )
-            );
+            bg = wxColour( wxMin( 255, bg.Red() + boost ),
+                           wxMin( 255, bg.Green() + boost ),
+                           wxMin( 255, bg.Blue() + boost ) );
             m_highlightFrames--;
             if( m_highlightFrames == 0 )
                 CallAfter( [this]() { Refresh(); } );
         }
-
-        dc.SetBrush(wxBrush(bg));
+        dc.SetBrush( wxBrush( bg ) );
         if( m_isUser )
-        {
-            dc.SetPen(*wxTRANSPARENT_PEN);
-        }
+            dc.SetPen( *wxTRANSPARENT_PEN );
         else
-        {
-            dc.SetPen(wxPen(C_AI_BUBBLE_BORDER, 1));
-        }
-        dc.DrawRoundedRectangle(bx, by, maxW, bh, 16);
+            dc.SetPen( wxPen( C_AI_BUBBLE_BORDER, 1 ) );
+        dc.DrawRoundedRectangle( bx, by, maxW, bh, 16 );
 
-        // === Images ===
-        int iy=by+pad;
-        for( const auto& bmp: m_images )
+        m_text->SetBackgroundColour( bg );
+
+        int iy = by + pad;
+        for( const auto& bmp : m_images )
         {
             if( !bmp.IsOk() ) continue;
-            int iw=bmp.GetWidth(), ih=bmp.GetHeight(), drawW=iw, drawH=ih, drawMaxW=maxW-pad*2;
-            if( iw>drawMaxW && iw>0 ) { drawH=ih*drawMaxW/iw; drawW=drawMaxW; }
-            wxBitmap toDraw=bmp;
-            if( drawW!=iw || drawH!=ih )
+            int iw = bmp.GetWidth(), ih = bmp.GetHeight(), drawW = iw, drawH = ih;
+            if( iw > textW2 && iw > 0 ) { drawH = ih * textW2 / iw; drawW = textW2; }
+            wxBitmap toDraw = bmp;
+            if( drawW != iw || drawH != ih )
             {
-                wxImage scaled=bmp.ConvertToImage();
-                scaled.Rescale(drawW,drawH,wxIMAGE_QUALITY_HIGH);
-                toDraw=wxBitmap(scaled);
+                wxImage scaled = bmp.ConvertToImage();
+                scaled.Rescale( drawW, drawH, wxIMAGE_QUALITY_HIGH );
+                toDraw = wxBitmap( scaled );
             }
-            // 图片圆角裁剪效果（通过绘制圆角矩形再贴图）
-            dc.DrawBitmap(toDraw, bx+pad, iy, true);
-            iy+=drawH+6;
+            dc.DrawBitmap( toDraw, bx + pad, iy, true );
+            iy += drawH + 6;
         }
 
-        // === Content (rendered from cached wrapped lines, no Wrap() call) ===
-        int cy=by+pad+imgH;
-        for( size_t i = 0; i < els.size(); i++ )
-        {
-            const auto& el = els[i];
-            const auto& lines = layout.lines[i];
-            cy+=TopPad(el.type);
-            if( el.type==MDType::BLANK ) {cy+=6;continue;}
-            int ex=bx+pad, lh=LineH(el.type);
-            wxColour lfg = m_isUser ? C_TEXT_WHITE : C_TEXT;
-            if( el.type==MDType::BULLET )
-            {
-                int tw,th; dc.GetTextExtent(wxT("\u2022 "),&tw,&th);
-                dc.SetTextForeground(lfg);
-                dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
-                dc.DrawText(wxT("\u2022 "),ex,cy); ex+=tw;
-            }
-            else if( el.type==MDType::NUMBER )
-            {
-                int tw,th; wxString ns=wxString::Format(wxT("%d. "),el.num);
-                dc.GetTextExtent(ns,&tw,&th);
-                dc.SetTextForeground(lfg);
-                dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
-                dc.DrawText(ns,ex,cy); ex+=tw;
-            }
-            for( const auto& ln: lines )
-            {
-                dc.SetTextForeground(lfg);
-                dc.SetFont(GetFont(FontSz(el.type),IsHead(el.type)));
-                dc.DrawText(ln,ex,cy);
-                cy+=lh;
-            }
-        }
-
-        // === Time Stamp ===
-        dc.SetTextForeground(C_TIME);
-        dc.SetFont(GetFont(8));
-        int tw,th; dc.GetTextExtent(m_time,&tw,&th);
-        dc.DrawText(m_time, m_isUser?w-mar-tw:mar+av+12, by+bh+10);
+        dc.SetTextForeground( C_TIME );
+        dc.SetFont( wxFont( 8, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
+        int tw, th;
+        dc.GetTextExtent( m_time, &tw, &th );
+        dc.DrawText( m_time, m_isUser ? w - mar - tw : mar + av + 12, by + bh + 10 );
     }
 
+    wxRichTextCtrl* m_text;
     wxString m_role, m_msg, m_time;
     bool     m_isUser;
-    int      m_highlightFrames;  // 新气泡高亮动画帧数
+    int      m_highlightFrames;
     std::vector<wxBitmap> m_images;
-    // Layout cache: recalculated only when width or content changes
+    int      m_textHeight = 20;
+    int      m_bubbleHeight = 36;
+    int      m_lastTotalHeight = -1;
+    bool     m_inRecalc = false;
+    bool     m_layoutPending = false;
 };
 
 AI_CHAT_PANEL::AI_CHAT_PANEL( wxWindow* aParent, AI_TOOL_EXECUTOR* aTools )
@@ -1311,4 +1282,3 @@ void AI_CHAT_PANEL::onDone(wxThreadEvent& e)
         m_worker = nullptr;
     }
 }
-
