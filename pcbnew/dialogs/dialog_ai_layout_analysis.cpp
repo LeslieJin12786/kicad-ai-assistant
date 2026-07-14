@@ -154,6 +154,7 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS( PCB_EDIT_FRAME* aParent )
             m_savedSize = evt.GetSize();
         evt.Skip();
     } );
+
 }
 
 DIALOG_AI_LAYOUT_ANALYSIS::~DIALOG_AI_LAYOUT_ANALYSIS()
@@ -374,6 +375,11 @@ bool DIALOG_AI_LAYOUT_ANALYSIS::preprocessInput( const wxString& aInput )
 
 wxString DIALOG_AI_LAYOUT_ANALYSIS::buildPrompt( const wxString& aQuery ) const
 {
+    // Safe lazy-load: if the user opened a PCB after the assistant, load it now.
+    // Called from the UI thread during message send — board is fully initialised.
+    if( !m_board && m_frame && m_frame->GetBoard() )
+        const_cast<DIALOG_AI_LAYOUT_ANALYSIS*>( this )->onLoad();
+
     wxString p;
 
     p += _( "你是一个 AI 助手，擅长 PCB 设计但不仅限于 PCB。你可以自由回答任何问题。\n\n"
@@ -404,7 +410,10 @@ wxString DIALOG_AI_LAYOUT_ANALYSIS::buildPrompt( const wxString& aQuery ) const
             p += wxT( "## 知识库参考资料\n" ) + ksr + wxT( "\n" );
     }
 
-    p += fullContext();
+    if( m_board )
+        p += fullContext();
+    else
+        p += _( "当前未加载PCB文件。用户需要先打开PCB文件并点击「加载PCB」。\n" );
     return p;
 }
 

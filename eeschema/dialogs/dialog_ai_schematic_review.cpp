@@ -184,6 +184,11 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
             m_savedSize = evt.GetSize();
         evt.Skip();
     } );
+
+    // Real-time stats refresh: poll every 1s while dialog is visible
+    m_refreshTimer.SetOwner( this );
+    Bind( wxEVT_TIMER, &DIALOG_AI_SCHEMATIC_REVIEW::onRefreshTimer, this );
+    m_refreshTimer.Start( 1000 );
 }
 
 
@@ -207,7 +212,17 @@ void DIALOG_AI_SCHEMATIC_REVIEW::doClose()
 
 DIALOG_AI_SCHEMATIC_REVIEW::~DIALOG_AI_SCHEMATIC_REVIEW()
 {
+    m_refreshTimer.Stop();
     m_chatPanel->onBeforeDestroy();
+}
+
+void DIALOG_AI_SCHEMATIC_REVIEW::onRefreshTimer( wxTimerEvent& )
+{
+    if( IsShown() )
+    {
+        rebuildCache();
+        updateStats();
+    }
 }
 
 

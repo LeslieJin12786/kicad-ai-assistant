@@ -12,6 +12,7 @@
 #include <vector>
 #include <wx/stattext.h>
 #include <wx/string.h>
+#include <wx/timer.h>
 
 class AI_CHAT_PANEL;
 class SCH_EDIT_FRAME;
@@ -54,6 +55,7 @@ private:
     bool preprocessInput( const wxString& aInput );
     wxString buildContext() const;
     wxString systemPrompt( const wxString& aQuery ) const;
+    void onRefreshTimer( wxTimerEvent& );
     void updateStats() const;
     void rebuildCache() const;
 
@@ -70,6 +72,7 @@ private:
 
     AI_CHAT_PANEL*    m_chatPanel;
     wxStaticText*     m_statsLabel = nullptr;
+    wxTimer           m_refreshTimer;
     SCH_EDIT_FRAME*   m_frame;
     AI_KNOWLEDGE_BASE m_kb;
     wxArrayString     m_activeTemplates;
