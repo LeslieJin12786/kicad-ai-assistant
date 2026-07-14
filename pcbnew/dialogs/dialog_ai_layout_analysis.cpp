@@ -34,6 +34,12 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS( PCB_EDIT_FRAME* aParent )
     titleLabel->SetFont( titleLabel->GetFont().Bold().Scaled( 1.2 ) );
     row1->Add( titleLabel, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 12 );
 
+    // PCB stats — sits between title and buttons
+    m_statsLabel = new wxStaticText( toolbar, wxID_ANY, wxEmptyString );
+    m_statsLabel->SetForegroundColour( wxColour( 100, 116, 139 ) );
+    m_statsLabel->SetFont( wxFont( 9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
+    row1->Add( m_statsLabel, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 16 );
+
     row1->AddStretchSpacer();
 
     auto makeBtn = [&]( const wxString& label, auto handler ) -> wxButton*
@@ -173,15 +179,7 @@ void DIALOG_AI_LAYOUT_ANALYSIS::doClose()
 
 // ===== Toolbar handlers =====
 
-void DIALOG_AI_LAYOUT_ANALYSIS::ensureLoaded() const
-{
-    // Lazy-load: if no board yet but the frame now has one, load it.
-    // Handles the case where the user opens the assistant before a PCB file.
-    if( !m_board && m_frame && m_frame->GetBoard() )
-        onLoad();
-}
-
-void DIALOG_AI_LAYOUT_ANALYSIS::onLoad() const
+void DIALOG_AI_LAYOUT_ANALYSIS::onLoad()
 {
     if( !m_frame || !m_frame->GetBoard() )
         return;
@@ -307,17 +305,18 @@ void DIALOG_AI_LAYOUT_ANALYSIS::onClear( wxCommandEvent& )
 
 // ===== Stats =====
 
-void DIALOG_AI_LAYOUT_ANALYSIS::updateStats() const
+void DIALOG_AI_LAYOUT_ANALYSIS::updateStats()
 {
-    if( !m_board )
+    if( !m_board || !m_statsLabel )
         return;
     int tr = 0, vi = 0;
     for( PCB_TRACK* t : m_board->Tracks() )
         ( t->Type() == PCB_VIA_T ) ? vi++ : tr++;
-    m_chatPanel->showStatus( wxString::Format(
+    m_statsLabel->SetLabel( wxString::Format(
         _( "%d 元件 | %d 网络 | %d 走线 | %d 过孔 | %d 覆铜" ),
         (int) m_board->Footprints().size(), m_board->GetNetCount(),
         tr, vi, (int) m_board->Zones().size() ) );
+    m_statsLabel->GetParent()->Layout();
 }
 
 
@@ -325,7 +324,6 @@ void DIALOG_AI_LAYOUT_ANALYSIS::updateStats() const
 
 bool DIALOG_AI_LAYOUT_ANALYSIS::preprocessInput( const wxString& aInput )
 {
-    ensureLoaded();  // pick up PCB if opened after assistant
     wxString input = aInput.Strip( wxString::both );
     if( input.IsEmpty() )
         return true;
@@ -376,22 +374,13 @@ bool DIALOG_AI_LAYOUT_ANALYSIS::preprocessInput( const wxString& aInput )
 
 wxString DIALOG_AI_LAYOUT_ANALYSIS::buildPrompt( const wxString& aQuery ) const
 {
-    ensureLoaded();  // pick up PCB if opened after assistant
     wxString p;
 
-    p += _( "你是一位资深PCB设计评审专家（15年+高速数字/模拟混合电路经验）。"
-            "请对以下PCB数据进行全面评审。\n\n"
-            "## 评审维度（必须逐项覆盖）\n"
-            "1) 布局合理性 — 元件摆放、模块化、散热、装配\n"
-            "2) 布线质量   — 关键信号、阻抗、串扰、回流\n"
-            "3) 电源完整性 — 去耦电容、电源平面、压降\n"
-            "4) EMC/信号完整性 — 屏蔽、滤波、接地、端接\n"
-            "5) 可制造性   — 线宽线距、过孔、丝印、工艺边\n\n"
-            "## 回答格式要求\n"
-            "- 先给出总体评价（200字内）\n"
-            "- 每个维度列出合格项和需改进项（引用具体数据）\n"
-            "- 最后给优先级排序的改进建议（高/中/低）\n"
-            "- 回答要具体、可操作、有数据支撑\n\n" );
+    p += _( "你是一个 AI 助手，擅长 PCB 设计但不仅限于 PCB。你可以自由回答任何问题。\n\n"
+            "如果用户要求评审 PCB，请按以下维度分析（引用下方 PCB 数据中的具体数值）：\n"
+            "1) 布局合理性  2) 布线质量  3) 电源完整性  4) EMC/信号完整性  5) 可制造性\n\n"
+            "如果 PCB 数据为空，直接告诉用户「请先打开 PCB 文件，点击加载PCB」。\n"
+            "回答要专业、准确、简洁。\n\n" );
 
     if( !m_activeTemplates.IsEmpty() )
     {

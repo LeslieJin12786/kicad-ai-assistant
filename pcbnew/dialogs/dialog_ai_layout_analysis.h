@@ -4,6 +4,7 @@
 #include <ai/ai_knowledge_base.h>
 #include <ai/ai_review_templates.h>
 #include <dialog_shim.h>
+#include <wx/stattext.h>
 #include <wx/string.h>
 class PCB_EDIT_FRAME; class BOARD;
 
@@ -15,8 +16,7 @@ public:
 
 private:
     void doClose();
-    void ensureLoaded() const;
-    void onLoad() const;
+    void onLoad();
     void onTemplates( wxCommandEvent& );
     void onKnowledge( wxCommandEvent& );
     void onSettings( wxCommandEvent& );
@@ -25,7 +25,7 @@ private:
     bool    preprocessInput( const wxString& aInput );
     wxString buildPrompt( const wxString& aQuery ) const;
     wxString fullContext() const;
-    void    updateStats() const;
+    void    updateStats();
 
     wxString cmdHelp() const;
     wxString cmdSummary() const;
@@ -33,12 +33,12 @@ private:
     wxString cmdNet( const wxString& aName ) const;
 
     AI_CHAT_PANEL*    m_chatPanel;
+    wxStaticText*     m_statsLabel = nullptr;
     PCB_EDIT_FRAME*   m_frame;
+    BOARD*            m_board = nullptr;
     AI_KNOWLEDGE_BASE m_kb;
     wxArrayString     m_activeTemplates;
+    wxString          m_cachedContext;
     wxSize            m_savedSize, m_preMinimizeSize;
-    // Mutable: lazy-loaded by ensureLoaded() from const methods
-    mutable BOARD*    m_board = nullptr;
-    mutable wxString  m_cachedContext;
-    mutable bool      m_loaded = false;
+    bool              m_loaded = false;
 };

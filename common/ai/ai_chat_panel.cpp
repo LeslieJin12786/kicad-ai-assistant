@@ -759,7 +759,7 @@ void AI_CHAT_PANEL::setThinking( bool b )
 {
     m_busy = b;
     m_composer->SetGenerating( b );
-    m_statusLabel->SetLabel( b ? _( "AI 正在思考..." ) : wxEmptyString );
+    // Thinking is now shown as a "..." bubble in the chat, not in the status bar
 }
 
 void AI_CHAT_PANEL::onTemplateBtn(wxCommandEvent&)
@@ -1086,8 +1086,9 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
     }
 
     // Text-only: use streaming via AI_API_CLIENT
-    // Create empty AI bubble for streaming
-    addBubble( wxT( "AI" ), wxEmptyString );
+    // Create a placeholder bubble that shows "..." while waiting for the
+    // first chunk — this is the "AI is thinking" visual indicator.
+    addBubble( wxT( "AI" ), wxT( "..." ) );
     m_timer.Start( 60 );
 
     // Copy the client by value so the worker's callStreaming() call doesn't dereference
@@ -1175,6 +1176,9 @@ void AI_CHAT_PANEL::onTimer(wxTimerEvent&)
             if( bubble && bubble->GetRole() == wxT( "AI" ) )
             {
                 wxString cur = bubble->GetMessage();
+                // Replace the "..." placeholder with the first real chunk
+                if( cur == wxT( "..." ) )
+                    cur.clear();
                 // NoLayout: the Layout()/FitInside() pass below already covers the
                 // whole sizer, so doing it a second time inside SetMessage() would
                 // be redundant work on every 60ms tick.
