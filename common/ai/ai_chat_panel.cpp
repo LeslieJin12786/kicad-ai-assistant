@@ -918,7 +918,10 @@ void AI_CHAT_PANEL::sendToLlm( const wxString& aInput, const std::vector<wxStrin
     if( profileIdx < 0 )
         profileIdx = ai_resolve_profile( m_settings, hasImages );
 
-    // Clamp to valid range
+    // Clamp to valid range; guard against empty profiles (should never happen
+    // because ai_settings_load() always adds a default, but belt & suspenders)
+    if( m_settings.profiles.empty() )
+        m_settings.profiles.push_back( AI_PROFILE() );
     if( profileIdx < 0 || profileIdx >= (int) m_settings.profiles.size() )
         profileIdx = 0;
 

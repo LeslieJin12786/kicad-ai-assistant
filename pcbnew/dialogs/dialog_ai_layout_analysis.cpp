@@ -49,9 +49,8 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS( PCB_EDIT_FRAME* aParent )
                                   wxDefaultPosition, wxSize( 70, 28 ) );
     loadBtn->SetBackgroundColour( wxColour( 66, 133, 244 ) );
     loadBtn->SetForegroundColour( *wxWHITE );
-    loadBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { onLoad(); } );
+    loadBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { onLoad(); updateStats(); } );
     row1->Add( loadBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
-
     row1->Add( makeBtn( _( "评审模板" ), &DIALOG_AI_LAYOUT_ANALYSIS::onTemplates ),
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
     row1->Add( makeBtn( _( "知识库" ), &DIALOG_AI_LAYOUT_ANALYSIS::onKnowledge ),
@@ -104,6 +103,11 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS( PCB_EDIT_FRAME* aParent )
     SetSizer( ms );
     Layout();
     finishDialogSettings();
+
+    // Try to auto-load if a PCB is already open.  If the user opens the
+    // assistant first and loads a PCB later, ensureLoaded() (called before
+    // every message) will pick it up.
+    onLoad();
 
     // Taskbar icon
     m_savedSize = wxSize( 880, 700 );
@@ -169,17 +173,81 @@ void DIALOG_AI_LAYOUT_ANALYSIS::doClose()
 
 // ===== Toolbar handlers =====
 
-void DIALOG_AI_LAYOUT_ANALYSIS::onLoad()
+void DIALOG_AI_LAYOUT_ANALYSIS::ensureLoaded() const
+{
+    // Lazy-load: if no board yet but the frame now has one, load it.
+    // Handles the case where the user opens the assistant before a PCB file.
+    if( !m_board && m_frame && m_frame->GetBoard() )
+        onLoad();
+}
+
+void DIALOG_AI_LAYOUT_ANALYSIS::onLoad() const
 {
     if( !m_frame || !m_frame->GetBoard() )
-    {
-        m_chatPanel->appendMsg( wxT( "AI" ), _( "请先打开PCB文件。" ) );
         return;
-    }
     m_board = m_frame->GetBoard();
     m_loaded = true;
+
+    // Build comprehensive review context: board overview (always complete) +
+    // geometric details (best-effort, may be truncated for large boards)
+    {
+        BOARD* b = m_board;
+        BOX2I bb = b->ComputeBoundingBox( false, false );
+        BOARD_DESIGN_SETTINGS& ds = b->GetDesignSettings();
+
+        // === Board overview: always built, never truncated ===
+        wxString overview;
+        overview += wxT( "## PCB概览\n" );
+        overview += wxString::Format( wxT( "文件: %s\n" ), b->GetFileName() );
+        overview += wxString::Format( wxT( "尺寸: %.1f x %.1f mm  层数: %d\n\n" ),
+                                      pcbIUScale.IUTomm( bb.GetWidth() ),
+                                      pcbIUScale.IUTomm( bb.GetHeight() ),
+                                      b->GetCopperLayerCount() );
+
+        overview += wxT( "### 设计规则\n" );
+        overview += wxString::Format( wxT( "最小线宽 %.3fmm  最小间距 %.3fmm  最小过孔 %.3fmm  最小钻孔 %.3fmm\n\n" ),
+                                      pcbIUScale.IUTomm( ds.m_TrackMinWidth ),
+                                      pcbIUScale.IUTomm( ds.m_MinClearance ),
+                                      pcbIUScale.IUTomm( ds.m_ViasMinSize ),
+                                      pcbIUScale.IUTomm( ds.m_MinThroughDrill ) );
+
+        int smd = 0, tht = 0, bga = 0, conn = 0, passive = 0, icCount = 0;
+        for( FOOTPRINT* fp : b->Footprints() )
+        {
+            if( fp->GetAttributes() & FP_SMD )  smd++;
+            if( fp->GetAttributes() & FP_THROUGH_HOLE ) tht++;
+            wxString ref = fp->GetReference().Upper();
+            if( ref.StartsWith( "U" ) || ref.StartsWith( "IC" ) ) icCount++;
+            if( ref.StartsWith( "J" ) || ref.StartsWith( "P" ) ) conn++;
+            if( ref.StartsWith( "R" ) || ref.StartsWith( "C" ) || ref.StartsWith( "L" ) ) passive++;
+            if( fp->GetValue().Upper().Contains( "BGA" ) ) bga++;
+        }
+        int tr = 0, vi = 0;
+        for( PCB_TRACK* t : b->Tracks() )
+            ( t->Type() == PCB_VIA_T ) ? vi++ : tr++;
+
+        overview += wxT( "### 元件与网络统计\n" );
+        overview += wxString::Format( wxT( "元件 %d 个（SMD %d  插件 %d  BGA %d）  IC %d  连接器 %d  阻容感 %d\n" ),
+                                      (int) b->Footprints().size(), smd, tht, bga, icCount, conn, passive );
+        overview += wxString::Format( wxT( "网络 %d  走线段 %d  过孔 %d  覆铜 %d\n\n" ),
+                                      b->GetNetCount(), tr, vi, (int) b->Zones().size() );
+
+        // === Geometric details: best-effort, may fail on complex boards ===
+        wxString geo;
+        try
+        {
+            geo = PcbGeom::buildSmartContext( b, 3000 );
+        }
+        catch( ... )
+        {
+            geo = _( "(几何细节提取失败)" );
+        }
+
+        m_cachedContext = wxT( "=== PCB评审数据 ===\n\n" ) + overview
+                        + wxT( "### 详细几何数据\n" ) + geo;
+    }
+
     updateStats();
-    m_chatPanel->appendMsg( wxT( "AI" ), _( "PCB已加载。" ) );
 }
 
 void DIALOG_AI_LAYOUT_ANALYSIS::onTemplates( wxCommandEvent& )
@@ -239,7 +307,7 @@ void DIALOG_AI_LAYOUT_ANALYSIS::onClear( wxCommandEvent& )
 
 // ===== Stats =====
 
-void DIALOG_AI_LAYOUT_ANALYSIS::updateStats()
+void DIALOG_AI_LAYOUT_ANALYSIS::updateStats() const
 {
     if( !m_board )
         return;
@@ -257,6 +325,7 @@ void DIALOG_AI_LAYOUT_ANALYSIS::updateStats()
 
 bool DIALOG_AI_LAYOUT_ANALYSIS::preprocessInput( const wxString& aInput )
 {
+    ensureLoaded();  // pick up PCB if opened after assistant
     wxString input = aInput.Strip( wxString::both );
     if( input.IsEmpty() )
         return true;
@@ -274,30 +343,21 @@ bool DIALOG_AI_LAYOUT_ANALYSIS::preprocessInput( const wxString& aInput )
 
     if( cmd == wxT( "概览" ) || cmd == wxT( "summary" ) )
     {
-        if( !m_loaded )
-            m_chatPanel->appendMsg( wxT( "AI" ), _( "请先点击「加载PCB」。" ) );
-        else
-            m_chatPanel->appendMsg( wxT( "AI" ), cmdSummary() );
+        m_chatPanel->appendMsg( wxT( "AI" ), cmdSummary() );
         return true;
     }
 
     if( cmd == wxT( "找" ) || cmd == wxT( "find" ) )
     {
-        if( !m_loaded )
-            m_chatPanel->appendMsg( wxT( "AI" ), _( "请先点击「加载PCB」。" ) );
-        else
-            m_chatPanel->appendMsg( wxT( "AI" ),
-                args.IsEmpty() ? _( "用法: 找 <位号>（如 找 U1）" ) : cmdFind( args ) );
+        m_chatPanel->appendMsg( wxT( "AI" ),
+            args.IsEmpty() ? _( "用法: 找 <位号>（如 找 U1）" ) : cmdFind( args ) );
         return true;
     }
 
     if( cmd == wxT( "网" ) || cmd == wxT( "net" ) )
     {
-        if( !m_loaded )
-            m_chatPanel->appendMsg( wxT( "AI" ), _( "请先点击「加载PCB」。" ) );
-        else
-            m_chatPanel->appendMsg( wxT( "AI" ),
-                args.IsEmpty() ? _( "用法: 网 <网络名>（如 网 VCC）" ) : cmdNet( args ) );
+        m_chatPanel->appendMsg( wxT( "AI" ),
+            args.IsEmpty() ? _( "用法: 网 <网络名>（如 网 VCC）" ) : cmdNet( args ) );
         return true;
     }
 
@@ -308,16 +368,6 @@ bool DIALOG_AI_LAYOUT_ANALYSIS::preprocessInput( const wxString& aInput )
         return true;
     }
 
-    // If PCB not loaded and input looks like a ref (single word), try find
-    if( !m_loaded )
-    {
-        if( !input.Contains( wxT( " " ) ) )
-        {
-            m_chatPanel->appendMsg( wxT( "AI" ), _( "请先点击「加载PCB」。" ) );
-            return true;
-        }
-    }
-
     return false;
 }
 
@@ -326,45 +376,54 @@ bool DIALOG_AI_LAYOUT_ANALYSIS::preprocessInput( const wxString& aInput )
 
 wxString DIALOG_AI_LAYOUT_ANALYSIS::buildPrompt( const wxString& aQuery ) const
 {
+    ensureLoaded();  // pick up PCB if opened after assistant
     wxString p;
+
+    p += _( "你是一位资深PCB设计评审专家（15年+高速数字/模拟混合电路经验）。"
+            "请对以下PCB数据进行全面评审。\n\n"
+            "## 评审维度（必须逐项覆盖）\n"
+            "1) 布局合理性 — 元件摆放、模块化、散热、装配\n"
+            "2) 布线质量   — 关键信号、阻抗、串扰、回流\n"
+            "3) 电源完整性 — 去耦电容、电源平面、压降\n"
+            "4) EMC/信号完整性 — 屏蔽、滤波、接地、端接\n"
+            "5) 可制造性   — 线宽线距、过孔、丝印、工艺边\n\n"
+            "## 回答格式要求\n"
+            "- 先给出总体评价（200字内）\n"
+            "- 每个维度列出合格项和需改进项（引用具体数据）\n"
+            "- 最后给优先级排序的改进建议（高/中/低）\n"
+            "- 回答要具体、可操作、有数据支撑\n\n" );
 
     if( !m_activeTemplates.IsEmpty() )
     {
-        p += _( "你是一位资深PCB工程师，请按以下标准评审：\n\n" );
+        p += _( "## 专项评审标准\n" );
         for( const auto& tn : m_activeTemplates )
         {
             auto pr = find_template_prompt( tn );
             if( !pr.IsEmpty() )
-                p += pr + wxT( "\n\n---\n\n" );
+                p += pr + wxT( "\n" );
         }
-    }
-    else
-    {
-        p += _( "你是一位资深PCB工程师，精通高速数字设计、电源完整性、"
-                "信号完整性、EMC和热设计。"
-                "请基于以下PCB数据回答用户问题。回答要专业、准确、简洁。\n\n" );
+        p += wxT( "\n" );
     }
 
     if( !m_kb.isEmpty() )
     {
         wxString q = aQuery.Strip( wxString::both );
         if( q.IsEmpty() )
-            q = _( "PCB 布局 布线 信号完整性 电源 EMC 热设计" );
-        wxString ksr = m_kb.retrieveContext( q, 7000 );
+            q = _( "PCB DFM 信号完整性 电源完整性 EMC 热设计" );
+        wxString ksr = m_kb.retrieveContext( q, 5000 );
         if( !ksr.IsEmpty() )
             p += wxT( "## 知识库参考资料\n" ) + ksr + wxT( "\n" );
     }
 
-    p += wxT( "## PCB完整数据\n" ) + fullContext();
+    p += fullContext();
     return p;
 }
 
 wxString DIALOG_AI_LAYOUT_ANALYSIS::fullContext() const
 {
     if( !m_board )
-        return _( "无PCB数据。" );
-
-    return PcbGeom::buildSmartContext( m_board, 4000 );
+        return _( "无PCB数据。先打开一个PCB文件，然后点击「刷新」。" );
+    return m_cachedContext;
 }
 
 

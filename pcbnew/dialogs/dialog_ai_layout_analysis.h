@@ -15,7 +15,8 @@ public:
 
 private:
     void doClose();
-    void onLoad();
+    void ensureLoaded() const;
+    void onLoad() const;
     void onTemplates( wxCommandEvent& );
     void onKnowledge( wxCommandEvent& );
     void onSettings( wxCommandEvent& );
@@ -24,7 +25,7 @@ private:
     bool    preprocessInput( const wxString& aInput );
     wxString buildPrompt( const wxString& aQuery ) const;
     wxString fullContext() const;
-    void    updateStats();
+    void    updateStats() const;
 
     wxString cmdHelp() const;
     wxString cmdSummary() const;
@@ -33,9 +34,11 @@ private:
 
     AI_CHAT_PANEL*    m_chatPanel;
     PCB_EDIT_FRAME*   m_frame;
-    BOARD*            m_board;
     AI_KNOWLEDGE_BASE m_kb;
     wxArrayString     m_activeTemplates;
     wxSize            m_savedSize, m_preMinimizeSize;
-    bool              m_loaded;
+    // Mutable: lazy-loaded by ensureLoaded() from const methods
+    mutable BOARD*    m_board = nullptr;
+    mutable wxString  m_cachedContext;
+    mutable bool      m_loaded = false;
 };
