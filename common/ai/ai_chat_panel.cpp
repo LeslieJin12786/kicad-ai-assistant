@@ -172,6 +172,41 @@ static const wxColour C_SHADOW_USER( 199, 196, 234 );   // 用户气泡阴影
 // Forward declaration
 class AI_CHAT_BUBBLE;
 
+
+static void scrollConversationByWheel( wxScrolledWindow* aView, const wxMouseEvent& aEvent )
+{
+    if( !aView || aEvent.GetWheelRotation() == 0 )
+        return;
+
+    int viewX, viewY;
+    int unitX, unitY;
+    aView->GetViewStart( &viewX, &viewY );
+    aView->GetScrollPixelsPerUnit( &unitX, &unitY );
+    unitX = wxMax( 1, unitX );
+    unitY = wxMax( 1, unitY );
+
+    const int delta = wxMax( 1, aEvent.GetWheelDelta() );
+    int steps = aEvent.GetWheelRotation() / delta;
+    if( steps == 0 )
+        steps = aEvent.GetWheelRotation() > 0 ? 1 : -1;
+
+    const int units = steps * wxMax( 1, aEvent.GetLinesPerAction() );
+    const wxSize virtualSize = aView->GetVirtualSize();
+    const wxSize clientSize = aView->GetClientSize();
+
+    if( aEvent.GetWheelAxis() == wxMOUSE_WHEEL_HORIZONTAL )
+    {
+        const int maxX = wxMax( 0, ( virtualSize.x - clientSize.x + unitX - 1 ) / unitX );
+        aView->Scroll( std::clamp( viewX - units, 0, maxX ), viewY );
+    }
+    else
+    {
+        const int maxY = wxMax( 0, ( virtualSize.y - clientSize.y + unitY - 1 ) / unitY );
+        aView->Scroll( viewX, std::clamp( viewY - units, 0, maxY ) );
+    }
+}
+
+
 // ===== 内部类：单个消息气泡 =====
 class AI_CHAT_BUBBLE : public wxPanel
 {
@@ -184,6 +219,10 @@ public:
         SetBackgroundStyle( wxBG_STYLE_PAINT );
         Bind( wxEVT_PAINT, &AI_CHAT_BUBBLE::OnPaint, this );
         Bind( wxEVT_SIZE, &AI_CHAT_BUBBLE::OnSize, this );
+        Bind( wxEVT_MOUSEWHEEL, [this]( wxMouseEvent& event )
+        {
+            scrollConversationByWheel( wxDynamicCast( GetParent(), wxScrolledWindow ), event );
+        } );
 
         m_isUser = ( aRole == wxT( "You" ) );
         m_time = wxDateTime::Now().Format( wxT( "%H:%M" ) );
@@ -199,11 +238,11 @@ public:
         m_text->Bind( wxEVT_RIGHT_DOWN, &AI_CHAT_BUBBLE::OnRightClick, this );
         m_text->Bind( wxEVT_MOUSEWHEEL, [this]( wxMouseEvent& event )
         {
-            // The message itself always expands to its full height. Route wheel input to the
-            // outer conversation so the rich-text viewport never moves independently.
-            wxMouseEvent forwarded( event );
-            forwarded.SetEventObject( GetParent() );
-            wxPostEvent( GetParent(), forwarded );
+            // Use exactly the same scroll path as the outer conversation and consume the event
+            // here so wxRichTextCtrl never changes its own viewport.
+            scrollConversationByWheel( wxDynamicCast( GetParent(), wxScrolledWindow ), event );
+            m_text->ShowPosition( 0 );
+            m_text->SetScrollPos( wxVERTICAL, 0, false );
         } );
 
         ApplyContent( m_msg );
@@ -728,6 +767,10 @@ void AI_CHAT_PANEL::initUI()
     m_chatSizer = new wxBoxSizer( wxVERTICAL );
     m_chatView->SetSizer( m_chatSizer );
     m_chatView->SetScrollRate( 0, 5 );
+    m_chatView->Bind( wxEVT_MOUSEWHEEL, [this]( wxMouseEvent& event )
+    {
+        scrollConversationByWheel( m_chatView, event );
+    } );
     ms->Add( m_chatView, 1, wxEXPAND );
 
     // When the chat view is resized (dialog maximize/restore), re-layout all
