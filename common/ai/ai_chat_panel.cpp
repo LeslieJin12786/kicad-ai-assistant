@@ -190,12 +190,21 @@ public:
 
         m_text = new wxRichTextCtrl( this, wxID_ANY, wxEmptyString,
                                      wxDefaultPosition, wxDefaultSize,
-                                     wxRE_READONLY | wxBORDER_NONE );
+                                     wxRE_READONLY | wxBORDER_NONE | wxTE_NO_VSCROLL );
         m_text->ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_NEVER );
+        m_text->SetMargins( 0, 0 );
         m_text->SetBackgroundColour( m_isUser ? C_USER_BUBBLE : C_AI_BUBBLE );
         m_text->SetFont( wxFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
         m_text->SetForegroundColour( m_isUser ? C_TEXT_WHITE : C_TEXT );
         m_text->Bind( wxEVT_RIGHT_DOWN, &AI_CHAT_BUBBLE::OnRightClick, this );
+        m_text->Bind( wxEVT_MOUSEWHEEL, [this]( wxMouseEvent& event )
+        {
+            // The message itself always expands to its full height. Route wheel input to the
+            // outer conversation so the rich-text viewport never moves independently.
+            wxMouseEvent forwarded( event );
+            forwarded.SetEventObject( GetParent() );
+            wxPostEvent( GetParent(), forwarded );
+        } );
 
         ApplyContent( m_msg );
         RecalcHeight();
@@ -222,22 +231,91 @@ public:
 private:
     void ApplyContent( const wxString& aText )
     {
+        m_text->Freeze();
         m_text->Clear();
         if( aText.IsEmpty() )
+        {
+            m_text->Thaw();
             return;
+        }
 
         wxFont baseFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL );
         wxFont boldFont( 10, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
-        wxFont h1Font( 16, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
-        wxFont h2Font( 14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
-        wxFont h3Font( 12, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
+        wxFont h1Font( 14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
+        wxFont h2Font( 12, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
+        wxFont h3Font( 11, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD );
         wxFont codeFont( 9, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL );
         wxColour fg = m_isUser ? C_TEXT_WHITE : C_TEXT;
         wxColour muted = m_isUser ? wxColour( 220, 220, 230 ) : C_TEXT_SUBTLE;
 
+        auto writeInline = [&]( const wxString& text, const wxFont& normalFont,
+                                const wxFont& emphasisFont )
+        {
+            wxString run;
+            bool emphasized = false;
+
+            auto flush = [&]()
+            {
+                if( run.IsEmpty() )
+                    return;
+
+                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour,
+                                                      emphasized ? emphasisFont : normalFont ) );
+                m_text->WriteText( run );
+                run.Clear();
+            };
+
+            for( size_t i = 0; i < text.length(); )
+            {
+                if( i + 1 < text.length() && text[i] == '*' && text[i + 1] == '*' )
+                {
+                    flush();
+                    emphasized = !emphasized;
+                    i += 2;
+                }
+                else if( text[i] == '*' && text.find( '*', i + 1 ) != wxString::npos )
+                {
+                    flush();
+                    emphasized = !emphasized;
+                    ++i;
+                }
+                else
+                {
+                    run += text[i++];
+                }
+            }
+
+            flush();
+        };
+
         wxStringTokenizer tok( aText, wxT( "\n" ), wxTOKEN_RET_EMPTY );
         bool inCode = false;
         wxString codeBuf;
+        bool hasOutput = false;
+        bool pendingBlank = false;
+
+        auto beginLine = [&]()
+        {
+            if( hasOutput )
+                m_text->Newline();
+            if( pendingBlank )
+                m_text->Newline();
+            pendingBlank = false;
+            hasOutput = true;
+        };
+
+        auto flushCode = [&]()
+        {
+            codeBuf.Trim( true ).Trim( false );
+            if( codeBuf.IsEmpty() )
+                return;
+
+            beginLine();
+            m_text->SetDefaultStyle(
+                    wxTextAttr( muted, wxColour( 30, 30, 35 ), codeFont ) );
+            m_text->WriteText( codeBuf );
+            codeBuf.Clear();
+        };
 
         while( tok.HasMoreTokens() )
         {
@@ -247,12 +325,7 @@ private:
             {
                 if( inCode )
                 {
-                    if( !codeBuf.IsEmpty() )
-                    {
-                        m_text->SetDefaultStyle( wxTextAttr( muted, wxColour( 30, 30, 35 ), codeFont ) );
-                        m_text->WriteText( codeBuf.Trim() + wxT( "\n" ) );
-                        codeBuf.Clear();
-                    }
+                    flushCode();
                     inCode = false;
                 }
                 else { inCode = true; }
@@ -261,42 +334,60 @@ private:
 
             if( inCode ) { codeBuf += line + wxT( "\n" ); continue; }
 
-            if( line.StartsWith( wxT( "### " ) ) )
+            wxString stripped = line.Strip( wxString::both );
+            if( stripped.IsEmpty() )
             {
-                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, h3Font ) );
-                m_text->WriteText( line.Mid( 4 ) + wxT( "\n\n" ) );
+                pendingBlank = hasOutput;
+                continue;
             }
-            else if( line.StartsWith( wxT( "## " ) ) )
+
+            size_t headingLevel = 0;
+            while( headingLevel < stripped.length() && headingLevel < 4
+                   && stripped[headingLevel] == '#' )
+                ++headingLevel;
+
+            bool isHeading = headingLevel > 0
+                             && ( headingLevel >= 2
+                                  || ( headingLevel < stripped.length()
+                                       && wxIsspace( stripped[headingLevel] ) ) );
+
+            if( isHeading )
             {
-                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, h2Font ) );
-                m_text->WriteText( line.Mid( 3 ) + wxT( "\n\n" ) );
+                wxString title = stripped.Mid( headingLevel ).Strip( wxString::both );
+                beginLine();
+                const wxFont& titleFont = headingLevel == 1 ? h1Font
+                                              : headingLevel == 2 ? h2Font : h3Font;
+                writeInline( title, titleFont, titleFont );
             }
-            else if( line.StartsWith( wxT( "# " ) ) )
+            else if( stripped.StartsWith( wxT( "**" ) )
+                     && stripped.EndsWith( wxT( "**" ) ) && stripped.length() > 4 )
             {
-                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, h1Font ) );
-                m_text->WriteText( line.Mid( 2 ) + wxT( "\n\n" ) );
+                beginLine();
+                wxString title = stripped.Mid( 2, stripped.length() - 4 );
+                writeInline( title, h3Font, h3Font );
             }
-            else if( line.StartsWith( wxT( "- " ) ) || line.StartsWith( wxT( "* " ) ) )
+            else if( stripped.StartsWith( wxT( "- " ) )
+                     || stripped.StartsWith( wxT( "* " ) ) )
             {
+                beginLine();
                 m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, baseFont ) );
-                m_text->WriteText( wxT( "  " ) + line + wxT( "\n" ) );
-            }
-            else if( line.IsEmpty() || line.Strip().IsEmpty() )
-            {
-                m_text->Newline();
+                m_text->WriteText( wxT( "• " ) );
+                writeInline( stripped.Mid( 2 ), baseFont, boldFont );
             }
             else
             {
-                m_text->SetDefaultStyle( wxTextAttr( fg, wxNullColour, baseFont ) );
-                m_text->WriteText( line + wxT( "\n" ) );
+                beginLine();
+                writeInline( stripped, baseFont, boldFont );
             }
         }
 
-        if( inCode && !codeBuf.IsEmpty() )
-        {
-            m_text->SetDefaultStyle( wxTextAttr( muted, wxColour( 30, 30, 35 ), codeFont ) );
-            m_text->WriteText( codeBuf.Trim() );
-        }
+        if( inCode )
+            flushCode();
+
+        m_text->SetInsertionPoint( 0 );
+        m_text->ShowPosition( 0 );
+        m_text->SetScrollPos( wxVERTICAL, 0, false );
+        m_text->Thaw();
     }
 
     void OnRightClick( wxMouseEvent& )
@@ -320,11 +411,11 @@ private:
             return;
 
         m_inRecalc = true;
-        int av = 36, pad = 14, mar = 12;
+        int av = 36, hPad = 14, vPad = 8, mar = 12;
         int w = GetClientSize().x;
         if( w <= 0 ) w = 400;
         int maxW = wxMax( 120, wxMin( w - 20 - 40, (int)( w * 0.80 ) ) );
-        int textW = wxMax( 80, maxW - pad * 2 );
+        int textW = wxMax( 80, maxW - hPad * 2 );
         int bx = m_isUser ? w - mar - maxW : mar + av + 12;
         int by = 12;
 
@@ -338,8 +429,8 @@ private:
             imgH += ih + 6;
         }
 
-        int textX = bx + pad;
-        int textY = by + pad + imgH;
+        int textX = bx + hPad;
+        int textY = by + vPad + imgH;
 
         // GetBestSize() is a control recommendation and does not include the full wrapped
         // document. Force the rich-text buffer to lay out at the actual content width, then
@@ -347,18 +438,20 @@ private:
         m_text->SetSize( textX, textY, textW, wxMax( 1, m_textHeight ) );
         m_text->Invalidate();
         m_text->LayoutContent( false );
-        int textBestH = wxMax( 20, m_text->GetBuffer().GetCachedSize().y + 4 );
+        int textBestH = wxMax( 18, m_text->GetBuffer().GetCachedSize().y + 2 );
         m_textHeight = textBestH;
 
-        int bh = wxMax( imgH + textBestH + pad * 2, av );
+        int bh = wxMax( imgH + textBestH + vPad * 2, av );
         m_bubbleHeight = bh;
         m_text->SetSize( textX, textY, textW, textBestH );
+        m_text->ShowPosition( 0 );
+        m_text->SetScrollPos( wxVERTICAL, 0, false );
 
         wxClientDC dc( this );
         dc.SetFont( wxFont( 8, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
         int tw, th;
         dc.GetTextExtent( m_time, &tw, &th );
-        int timeH = 10 + th + 8;
+        int timeH = 4 + th + 4;
 
         int totalH = 12 + bh + timeH;
         m_lastTotalHeight = totalH;
@@ -399,7 +492,7 @@ private:
     {
         wxAutoBufferedPaintDC dc( this );
         dc.Clear();
-        int w = GetClientSize().x, av = 36, mar = 12, pad = 14;
+        int w = GetClientSize().x, av = 36, mar = 12, hPad = 14, vPad = 8;
         if( w <= 0 ) return;
         int maxW = wxMax( 120, wxMin( w - 20 - 40, (int)( w * 0.80 ) ) );
         int bx = m_isUser ? w - mar - maxW : mar + av + 12, by = 12;
@@ -451,7 +544,7 @@ private:
             }
         }
 
-        int textW2 = maxW - pad * 2;
+        int textW2 = maxW - hPad * 2;
         int bh = m_bubbleHeight;
 
         if( m_isUser )
@@ -487,7 +580,7 @@ private:
 
         m_text->SetBackgroundColour( bg );
 
-        int iy = by + pad;
+        int iy = by + vPad;
         for( const auto& bmp : m_images )
         {
             if( !bmp.IsOk() ) continue;
@@ -500,7 +593,7 @@ private:
                 scaled.Rescale( drawW, drawH, wxIMAGE_QUALITY_HIGH );
                 toDraw = wxBitmap( scaled );
             }
-            dc.DrawBitmap( toDraw, bx + pad, iy, true );
+            dc.DrawBitmap( toDraw, bx + hPad, iy, true );
             iy += drawH + 6;
         }
 
@@ -508,7 +601,7 @@ private:
         dc.SetFont( wxFont( 8, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL ) );
         int tw, th;
         dc.GetTextExtent( m_time, &tw, &th );
-        dc.DrawText( m_time, m_isUser ? w - mar - tw : mar + av + 12, by + bh + 10 );
+        dc.DrawText( m_time, m_isUser ? w - mar - tw : mar + av + 12, by + bh + 4 );
     }
 
     wxRichTextCtrl* m_text;
