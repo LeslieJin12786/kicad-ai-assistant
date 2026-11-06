@@ -4,6 +4,10 @@
 #include "ai_settings.h"
 #include "ai_tool_executor.h"
 #include "ai_input_composer.h"
+#include "ai_memory.h"
+#include "ai_agent_protocol.h"
+#include <memory>
+#include <set>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -17,6 +21,7 @@ class wxTextCtrl;
 class wxRichTextCtrl;
 class wxStaticText;
 class wxSimplebook;
+struct AI_AGENT_MAILBOX;
 
 wxDECLARE_EVENT( AI_CHAT_DONE, wxThreadEvent );
 
@@ -34,7 +39,14 @@ public:
     /// Settings dialog shows the knowledge-base persistence checkbox.
     void setHasKnowledgeBase( bool aHas ) { m_hasKnowledgeBase = aHas; }
     void setContextFn( std::function<wxString(const wxString&)> aFn ) { m_getCtx=aFn; }
+    /** Resolve project identity before every turn; prevents cross-project conversation leakage. */
+    void setProjectFn( std::function<wxString()> aFn, const wxString& aEditor,
+                       std::function<wxString()> aDesignIdentity = {} );
     void setTitle( const wxString& t );
+    /** Resolve learning-note associations from actual design objects on the UI thread. */
+    void setLearningLocationFns( std::function<nlohmann::json( const wxString& )> aResolve,
+                                std::function<bool( const nlohmann::json& )> aLocate )
+    { m_getLearningLocations = std::move( aResolve ); m_locateLearning = std::move( aLocate ); }
     void appendMsg( const wxString& aRole, const wxString& aMsg );
     void showWelcome();
 
@@ -43,7 +55,7 @@ public:
 
     /// Must be called before the panel is destroyed (e.g. from the owning
     /// dialog's close handler) to stop any in-flight streaming worker.
-    void onBeforeDestroy() { stopStreaming(); }
+    void onBeforeDestroy();
 
     /// Hide the built-in header bar (when parent provides its own toolbar)
     void hideHeader();
@@ -67,7 +79,7 @@ private:
     void onClearBtn(wxCommandEvent&);
     void onTemplateBtn(wxCommandEvent&);
 
-    /// Interrupt any in-flight streaming worker, stop the timer, and join+delete it.
+    /// Discard the active mailbox, stop the timer, and detach the network worker safely.
     /// Shared by the destructor, clearAll(), and onInterrupt().
     void stopStreaming();
 
@@ -77,6 +89,23 @@ private:
     void addBubble( const wxString& aRole, const wxString& aMsg,
                     const std::vector<wxBitmap>& aImages={} );
     void initUI();
+    void     syncProject();
+    bool     isCurrentDesign() const;
+    bool     handleMemoryInput( const wxString& aInput );
+    void     saveTurn( const wxString& aAnswer );
+    void     startAgent();
+    void     requestAgentStep( bool aSummarize = false );
+    void     processAgentReply();
+    void     finishAgent( const wxString& aAnswer );
+    void     restoreConversation( const wxString& aId );
+    void     showHistory();
+    void     showLearningLibrary();
+    void     summarizeLearning( const wxString& aTopic = wxEmptyString );
+    void     updateConversationTitle();
+    void     startMetadataRequest( const wxString& aSystem, const wxString& aInput, bool aLearning );
+    void     processMetadata();
+    void     stopMetadata();
+    bool     ensureConversation();
 
     // Props
     wxString m_title, m_sysCtx;
@@ -85,6 +114,34 @@ private:
     std::function<wxString(const wxString&)> m_getCtx;
     bool m_busy;
     bool m_hasKnowledgeBase = false;
+    AI_MEMORY_STORE                          m_memory;
+    std::function<wxString()>                m_getProject;
+    std::function<wxString()>                m_getDesignIdentity;
+    wxString                                 m_designIdentity;
+    wxString                                 m_project, m_editor, m_session;
+    nlohmann::json                           m_conversation = nlohmann::json::array();
+    nlohmann::json                           m_agentHistory = nlohmann::json::array();
+    nlohmann::json                           m_trace = nlohmann::json::array();
+    std::shared_ptr<AI_AGENT_MAILBOX>        m_agentMailbox;
+    std::shared_ptr<AI_AGENT_MAILBOX>        m_chatMailbox;
+    bool                                     m_agentRunning = false;
+    bool                                     m_summarizing = false;
+    ai_agent::TOOL_EVIDENCE                  m_toolEvidence;
+    bool                                     m_processingLocalCommand = false;
+    wxString                                 m_localReply;
+    bool                                     m_allowChanges = false;
+    std::set<wxString>                       m_declinedTools;
+    int                                      m_agentSteps = 0;
+    wxChoice*                                m_modeChoice = nullptr;
+    wxString                                 m_conversationId;
+    wxStaticText*                            m_topicLabel = nullptr;
+    std::function<nlohmann::json( const wxString& )> m_getLearningLocations;
+    std::function<bool( const nlohmann::json& )> m_locateLearning;
+    wxTimer                                  m_metadataTimer;
+    std::shared_ptr<AI_AGENT_MAILBOX>          m_metadataMailbox;
+    bool                                     m_metadataLearning = false;
+    wxString                                 m_metadataConversation, m_metadataProject, m_metadataIdentity;
+    nlohmann::json                           m_learningDraft;
 
     // Streaming & Interrupt
     wxTimer m_timer; std::thread* m_worker;

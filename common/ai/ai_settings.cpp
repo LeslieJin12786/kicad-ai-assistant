@@ -12,10 +12,14 @@
 #include <wx/stattext.h>
 #include <wx/stdpaths.h>
 #include <wx/textctrl.h>
+#include <wx/utils.h>
 
 
 static wxString getConfigPath()
 {
+    wxString configHome;
+    if( wxGetEnv( wxT( "KICAD_CONFIG_HOME" ), &configHome ) && !configHome.IsEmpty() )
+        return wxFileName( configHome, wxT( "kicad_ai_settings.json" ) ).GetFullPath();
     wxFileName cfgFile( wxStandardPaths::Get().GetUserConfigDir(),
                         wxT( "kicad_ai_settings.json" ) );
     cfgFile.AppendDir( wxT( "kicad" ) );

@@ -2,15 +2,23 @@
 #include "dialog_ai_layout_analysis.h"
 #include <ai/pcb_geometry_analyzer.h>
 #include <board.h>
+#include <board_commit.h>
+#include <project.h>
+#include <cmath>
 #include <board_design_settings.h>
 #include <footprint.h>
 #include <pad.h>
 #include <pcb_edit_frame.h>
 #include <pcb_track.h>
 #include <zone.h>
+#include <wx/choicdlg.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/stdpaths.h>
+
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>
+#endif
 
 DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS( PCB_EDIT_FRAME* aParent )
     : DIALOG_SHIM( aParent, wxID_ANY, _( "AI PCB助手" ),
@@ -63,7 +71,7 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS( PCB_EDIT_FRAME* aParent )
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
     row1->Add( makeBtn( _( "设置" ), &DIALOG_AI_LAYOUT_ANALYSIS::onSettings ),
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
-    row1->Add( makeBtn( _( "清空" ), &DIALOG_AI_LAYOUT_ANALYSIS::onClear ),
+    row1->Add( makeBtn( _( "新对话" ), &DIALOG_AI_LAYOUT_ANALYSIS::onClear ),
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
 
     auto* closeBtn = new wxButton( toolbar, wxID_ANY, _( "关闭" ),
@@ -78,9 +86,24 @@ DIALOG_AI_LAYOUT_ANALYSIS::DIALOG_AI_LAYOUT_ANALYSIS( PCB_EDIT_FRAME* aParent )
     ms->Add( toolbar, 0, wxEXPAND );
 
     // === 聊天面板 ===
-    m_chatPanel = new AI_CHAT_PANEL( this );
+    registerAgentTools();
+    m_chatPanel = new AI_CHAT_PANEL( this, &m_tools );
     m_chatPanel->hideHeader();
     m_chatPanel->setHasKnowledgeBase( true );
+    m_chatPanel->setProjectFn(
+            [this]()
+            {
+                wxString path = m_frame->Prj().GetProjectFullName();
+                if( !wxFileName::FileExists( path ) && m_frame->GetBoard() )
+                    path = m_frame->GetBoard()->GetFileName();
+                return wxFileName::FileExists( path ) ? path : wxEmptyString;
+            },
+            wxT( "pcb" ),
+            [this]()
+            {
+                BOARD* board = m_frame->GetBoard();
+                return board ? board->m_Uuid.AsString() : wxEmptyString;
+            } );
 
     m_chatPanel->setContextFn(
         [this]( const wxString& aQuery ) -> wxString { return buildPrompt( aQuery ); } );
@@ -183,7 +206,12 @@ void DIALOG_AI_LAYOUT_ANALYSIS::doClose()
 void DIALOG_AI_LAYOUT_ANALYSIS::onLoad()
 {
     if( !m_frame || !m_frame->GetBoard() )
+    {
+        m_board = nullptr;
+        m_loaded = false;
+        m_cachedContext.Clear();
         return;
+    }
     m_board = m_frame->GetBoard();
     m_loaded = true;
 
@@ -300,7 +328,6 @@ void DIALOG_AI_LAYOUT_ANALYSIS::onSettings( wxCommandEvent& )
 void DIALOG_AI_LAYOUT_ANALYSIS::onClear( wxCommandEvent& )
 {
     m_chatPanel->clearAll();
-    m_kb.clear();
 }
 
 
@@ -375,6 +402,8 @@ bool DIALOG_AI_LAYOUT_ANALYSIS::preprocessInput( const wxString& aInput )
 
 wxString DIALOG_AI_LAYOUT_ANALYSIS::buildPrompt( const wxString& aQuery ) const
 {
+    // Always refresh the actual board, including after undo or changing projects.
+    const_cast<DIALOG_AI_LAYOUT_ANALYSIS*>( this )->onLoad();
     // Safe lazy-load: if the user opened a PCB after the assistant, load it now.
     // Called from the UI thread during message send — board is fully initialised.
     if( !m_board && m_frame && m_frame->GetBoard() )
@@ -415,6 +444,129 @@ wxString DIALOG_AI_LAYOUT_ANALYSIS::buildPrompt( const wxString& aQuery ) const
     else
         p += _( "当前未加载PCB文件。用户需要先打开PCB文件并点击「加载PCB」。\n" );
     return p;
+}
+
+void DIALOG_AI_LAYOUT_ANALYSIS::registerAgentTools()
+{
+    using nlohmann::json;
+    const wxString empty = wxT( R"({"type":"object","properties":{},"additionalProperties":false})" );
+    m_tools.addTool( { wxT( "pcb_summary" ), _( "读取最新 PCB 的元件、网络、走线和层数。" ), empty,
+                       [this]( const wxString& )
+                       {
+                           onLoad();
+                           return cmdSummary();
+                       } } );
+    m_tools.addTool(
+            { wxT( "pcb_component" ), _( "读取封装详情及绝对坐标（mm），移动前必须查询。" ),
+              wxT( R"({"type":"object","properties":{"ref":{"type":"string","minLength":1,"maxLength":100}},"required":["ref"],"additionalProperties":false})" ),
+              [this]( const wxString& args )
+              {
+                  onLoad();
+                  wxString reference =
+                          wxString::FromUTF8( json::parse( args.utf8_string() )["ref"].get<std::string>() );
+                  FOOTPRINT* fp = m_board ? m_board->FindFootprintByReference( reference ) : nullptr;
+                  if( !fp )
+                      throw std::runtime_error( "Footprint not found." );
+                  return cmdFind( reference ) + wxT( "\n" )
+                         + wxString::FromUTF8( json( { { "x_mm", pcbIUScale.IUTomm( fp->GetPosition().x ) },
+                                                       { "y_mm", pcbIUScale.IUTomm( fp->GetPosition().y ) },
+                                                       { "locked", fp->IsLocked() } } )
+                                                       .dump() );
+              } } );
+    m_tools.addTool(
+            { wxT( "pcb_net" ), _( "读取指定 PCB 网络的连接。" ),
+              wxT( R"({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":300}},"required":["name"],"additionalProperties":false})" ),
+              [this]( const wxString& args )
+              {
+                  onLoad();
+                  return cmdNet( wxString::FromUTF8( json::parse( args.utf8_string() )["name"].get<std::string>() ) );
+              } } );
+    m_tools.addTool( { wxT( "pcb_check" ), _( "读取已有 DRC 标记并重新计算关键跨网络几何间距。此工具不运行完整 DRC。" ),
+                       empty, [this]( const wxString& )
+                       {
+                           onLoad();
+                           if( !m_board )
+                               throw std::runtime_error( "No board loaded." );
+                           return wxString::FromUTF8(
+                                   json( { { "full_drc_run", false },
+                                           { "existing_markers", PcbGeom::extractDrcDetails( m_board, 100 ) },
+                                           { "net_spacings", PcbGeom::computeNetSpacings( m_board, 5.0, 30 ) } } )
+                                           .dump() );
+                       } } );
+    m_tools.addTool(
+            { wxT( "search_knowledge" ), _( "检索已上传的 PCB 参考资料。" ),
+              wxT( R"({"type":"object","properties":{"query":{"type":"string","maxLength":1000}},"required":["query"],"additionalProperties":false})" ),
+              [this]( const wxString& args )
+              {
+                  return m_kb.retrieveContext(
+                          wxString::FromUTF8( json::parse( args.utf8_string() )["query"].get<std::string>() ), 7000 );
+              } } );
+
+    auto target = [this]( const wxString& args ) -> FOOTPRINT*
+    {
+        json   j = json::parse( args.utf8_string() );
+        BOARD* board = m_frame->GetBoard();
+        if( !board )
+            throw std::runtime_error( "No board loaded." );
+        wxString   reference = wxString::FromUTF8( j["ref"].get<std::string>() );
+        FOOTPRINT* found = nullptr;
+        int        matches = 0;
+        for( FOOTPRINT* fp : board->Footprints() )
+            if( fp->GetReference().CmpNoCase( reference ) == 0 )
+            {
+                found = fp;
+                ++matches;
+            }
+        if( matches != 1 )
+            throw std::runtime_error( "Reference must identify exactly one footprint." );
+        if( found->IsLocked() || found->GetEditFlags() != 0 )
+            throw std::runtime_error( "Footprint is locked or being edited." );
+        for( const char* key : { "x_mm", "y_mm", "expected_x_mm", "expected_y_mm" } )
+        {
+            double v = j.at( key ).get<double>();
+            if( !std::isfinite( v ) || std::abs( v ) > 2000 )
+                throw std::runtime_error( "Coordinate outside the supported range (-2000 to 2000 mm)." );
+        }
+        if( std::abs( pcbIUScale.IUTomm( found->GetPosition().x ) - j["expected_x_mm"].get<double>() ) > 0.000001
+            || std::abs( pcbIUScale.IUTomm( found->GetPosition().y ) - j["expected_y_mm"].get<double>() ) > 0.000001 )
+            throw std::runtime_error( "Footprint moved since the last query. Query its coordinates again." );
+        return found;
+    };
+    m_tools.addTool(
+            { wxT( "move_footprint" ),
+              _( "移动一个未锁定封装到绝对坐标（mm），需要旧坐标。用户确认后执行，可撤销；不会重新布线。" ),
+              wxT( R"({"type":"object","properties":{"ref":{"type":"string","minLength":1,"maxLength":100},"x_mm":{"type":"number","minimum":-2000,"maximum":2000},"y_mm":{"type":"number","minimum":-2000,"maximum":2000},"expected_x_mm":{"type":"number","minimum":-2000,"maximum":2000},"expected_y_mm":{"type":"number","minimum":-2000,"maximum":2000}},"required":["ref","x_mm","y_mm","expected_x_mm","expected_y_mm"],"additionalProperties":false})" ),
+              [this, target]( const wxString& args )
+              {
+                  FOOTPRINT*   fp = target( args );
+                  json         j = json::parse( args.utf8_string() );
+                  VECTOR2I     position( pcbIUScale.mmToIU( j["x_mm"].get<double>() ),
+                                         pcbIUScale.mmToIU( j["y_mm"].get<double>() ) );
+                  BOARD_COMMIT commit( m_frame );
+                  commit.Modify( fp );
+                  fp->SetPosition( position );
+                  commit.Push( _( "AI 移动封装" ) );
+                  onLoad();
+                  return wxString::FromUTF8( json( { { "applied", true },
+                                                     { "undo_available", true },
+                                                     { "x_mm", pcbIUScale.IUTomm( fp->GetPosition().x ) },
+                                                     { "y_mm", pcbIUScale.IUTomm( fp->GetPosition().y ) },
+                                                     { "position_verified", fp->GetPosition() == position },
+                                                     { "full_drc_run", false },
+                                                     { "tracks_rerouted", false } } )
+                                                     .dump() );
+              },
+              true,
+              [target]( const wxString& args )
+              {
+                  target( args );
+                  json j = json::parse( args.utf8_string() );
+                  return wxString::Format(
+                          _( "移动封装 %s：\n(%.6f, %.6f) → (%.6f, %.6f) mm\n\n"
+                             "现有走线不会自动重新布线，覆铜需重新填充。修改后请运行 DRC。可在 PCB 编辑器中撤销。" ),
+                          wxString::FromUTF8( j["ref"].get<std::string>() ), j["expected_x_mm"].get<double>(),
+                          j["expected_y_mm"].get<double>(), j["x_mm"].get<double>(), j["y_mm"].get<double>() );
+              } } );
 }
 
 wxString DIALOG_AI_LAYOUT_ANALYSIS::fullContext() const

@@ -26,6 +26,7 @@ private:
     wxString buildPrompt( const wxString& aQuery ) const;
     wxString fullContext() const;
     void    updateStats();
+    void     registerAgentTools();
 
     wxString cmdHelp() const;
     wxString cmdSummary() const;
@@ -33,6 +34,7 @@ private:
     wxString cmdNet( const wxString& aName ) const;
 
     AI_CHAT_PANEL*    m_chatPanel;
+    AI_TOOL_EXECUTOR  m_tools;
     wxStaticText*     m_statsLabel = nullptr;
     PCB_EDIT_FRAME*   m_frame;
     BOARD*            m_board = nullptr;

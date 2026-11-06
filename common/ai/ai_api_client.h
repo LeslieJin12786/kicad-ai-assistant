@@ -13,6 +13,7 @@
 #define AI_API_CLIENT_H
 
 #include "ai_settings.h"
+#include <nlohmann/json.hpp>
 
 #include <functional>
 #include <vector>
@@ -82,6 +83,12 @@ public:
 
     /// Detected API format based on endpoint URL
     AI_API_FORMAT apiFormat() const;
+
+    /** Blocking native tool call. History is owned by the UI; no editor access on this thread. */
+    nlohmann::json callAgent( const nlohmann::json& aMessages, const nlohmann::json& aTools,
+                              bool aAllowToolCalls = true );
+
+    const std::vector<AI_MESSAGE>& messages() const { return m_history; }
 
 private:
     wxString buildRequestBody( const wxString& aUserMessage, bool aStream ) const;

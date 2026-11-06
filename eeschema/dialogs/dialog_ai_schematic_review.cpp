@@ -19,16 +19,25 @@
 #include <sch_sheet.h>
 #include <sch_sheet_path.h>
 #include <sch_symbol.h>
+#include <sch_field.h>
+#include <sch_commit.h>
+#include <project.h>
 #include <schematic.h>
 #include <template_fieldnames.h>
 #include <title_block.h>
 
 #include <kiway.h>
+#include <tool/tool_manager.h>
+#include <tool/selection.h>
+#include <tools/sch_actions.h>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <wx/button.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/stdpaths.h>
+#include <wx/msgdlg.h>
+#include <wx/regex.h>
 
 
 DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent )
@@ -77,7 +86,7 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
     row1->Add( makeBtn( _( "设置" ), &DIALOG_AI_SCHEMATIC_REVIEW::onSettings ),
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
-    row1->Add( makeBtn( _( "清空" ), &DIALOG_AI_SCHEMATIC_REVIEW::onClear ),
+    row1->Add( makeBtn( _( "新对话" ), &DIALOG_AI_SCHEMATIC_REVIEW::onClear ),
                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
 
     auto* closeBtn = new wxButton( toolbar, wxID_ANY, _( "关闭" ),
@@ -101,12 +110,119 @@ DIALOG_AI_SCHEMATIC_REVIEW::DIALOG_AI_SCHEMATIC_REVIEW( SCH_EDIT_FRAME* aParent 
     ms->Add( toolbar, 0, wxEXPAND );
 
     // === 聊天面板 ===
-    m_chatPanel = new AI_CHAT_PANEL( this );
+    registerAgentTools();
+    m_chatPanel = new AI_CHAT_PANEL( this, &m_tools );
     m_chatPanel->hideHeader();
     m_chatPanel->setHasKnowledgeBase( true );
+    m_chatPanel->setProjectFn(
+            [this]()
+            {
+                wxString path = m_frame->Prj().GetProjectFullName();
+                if( !wxFileName::FileExists( path ) )
+                    path = m_frame->Schematic().GetFileName();
+                return wxFileName::FileExists( path ) ? path : wxEmptyString;
+            },
+            wxT( "schematic" ),
+            [this]()
+            {
+                wxString identity;
+                for( const auto* sheet : m_frame->Schematic().GetTopLevelSheets() )
+                    if( sheet )
+                        identity += sheet->m_Uuid.AsString();
+                return identity;
+            } );
 
     m_chatPanel->setContextFn(
         [this]( const wxString& aQuery ) -> wxString { return systemPrompt( aQuery ); } );
+    m_chatPanel->setLearningLocationFns(
+            [this]( const wxString& aDiscussion )
+            {
+                using nlohmann::json;
+                rebuildCache();
+                std::map<wxString, bool> mentionCache;
+                auto mentioned = [&]( const wxString& aName )
+                {
+                    if( aName.IsEmpty() ) return false;
+                    auto cached = mentionCache.find( aName );
+                    if( cached != mentionCache.end() ) return cached->second;
+                    wxString escaped;
+                    for( wxUniChar c : aName )
+                    {
+                        if( wxString( wxT( ".^$|()[]{}*+?\\" ) ).Find( c ) != wxNOT_FOUND ) escaped += '\\';
+                        escaped += c;
+                    }
+                    wxRegEx expression( wxT( "(^|[^A-Za-z0-9_])" ) + escaped
+                                        + wxT( "([^A-Za-z0-9_]|$)" ), wxRE_ICASE );
+                    bool found = expression.IsValid() && expression.Matches( aDiscussion );
+                    mentionCache[aName] = found;
+                    return found;
+                };
+                std::set<wxString> selected;
+                for( EDA_ITEM* item : m_frame->GetCurrentSelection() )
+                    if( item->Type() == SCH_SYMBOL_T ) selected.insert( item->m_Uuid.AsString() );
+                json locations = json::array();
+                json netLocations = json::array();
+                for( const auto& path : m_frame->Schematic().Hierarchy() )
+                {
+                    if( !path.LastScreen() ) continue;
+                    for( SCH_ITEM* item : path.LastScreen()->Items() )
+                    {
+                        if( item->Type() != SCH_SYMBOL_T ) continue;
+                        auto* symbol = static_cast<SCH_SYMBOL*>( item );
+                        wxString ref = symbol->GetRef( &path );
+                        bool isSelected = selected.count( symbol->m_Uuid.AsString() )
+                                          && path == m_frame->GetCurrentSheet();
+                        wxString net;
+                        for( auto* pin : symbol->GetPins( &path ) )
+                            if( auto* connection = pin->Connection( &path ) )
+                                if( !connection->Name().IsEmpty() && mentioned( connection->Name() ) )
+                                { net = connection->Name(); break; }
+                        bool direct = isSelected || mentioned( ref );
+                        if( !direct && net.IsEmpty() ) continue;
+                        json location =
+                                { { "project", "" }, { "file", path.LastScreen()->GetFileName().utf8_string() },
+                                  { "sheet", ( _( "第 " ) + path.GetPageNumber() + _( " 页 " )
+                                                + path.PathHumanReadable( false ) ).utf8_string() },
+                                  { "sheet_path", path.PathAsString().utf8_string() },
+                                  { "uuid", symbol->m_Uuid.AsString().utf8_string() },
+                                  { "reference", ref.utf8_string() }, { "net", net.utf8_string() } };
+                        if( direct && locations.size() < 32 ) locations.push_back( location );
+                        else if( !direct && netLocations.size() < 32 ) netLocations.push_back( location );
+                    }
+                }
+                for( const auto& location : netLocations )
+                    if( locations.size() < 32 ) locations.push_back( location );
+                return locations;
+            },
+            [this]( const nlohmann::json& aLocation )
+            {
+                wxString currentProject = m_frame->Prj().GetProjectFullName();
+                if( !wxFileName::FileExists( currentProject ) ) currentProject = m_frame->Schematic().GetFileName();
+                if( AI_MEMORY_STORE::ProjectKey( currentProject ).utf8_string()
+                    != aLocation["project"].get<std::string>() )
+                {
+                    wxMessageBox( _( "请先打开知识点来源项目，再定位电路。" ), _( "学习库" ), wxOK, this );
+                    return false;
+                }
+                for( auto& path : m_frame->Schematic().Hierarchy() )
+                {
+                    if( !path.LastScreen() || path.PathAsString().utf8_string()
+                        != aLocation["sheet_path"].get<std::string>() ) continue;
+                    for( SCH_ITEM* item : path.LastScreen()->Items() )
+                    {
+                        if( item->Type() != SCH_SYMBOL_T || item->m_Uuid.AsString().utf8_string()
+                            != aLocation["uuid"].get<std::string>() ) continue;
+                        if( path != m_frame->GetCurrentSheet() )
+                            m_frame->GetToolManager()->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, &path );
+                        m_frame->FocusOnItem( item );
+                        CallAfter( [this] { doClose(); m_frame->Raise(); } );
+                        return true;
+                    }
+                }
+                wxMessageBox( _( "原电路位置已变更或元件被删除。学习笔记仍保留原页名和位号。" ),
+                              _( "无法定位电路" ), wxOK | wxICON_INFORMATION, this );
+                return false;
+            } );
 
     m_chatPanel->onPreProcess = [this]( const wxString& input ) -> bool
     {
@@ -327,7 +443,6 @@ void DIALOG_AI_SCHEMATIC_REVIEW::onSettings( wxCommandEvent& )
 void DIALOG_AI_SCHEMATIC_REVIEW::onClear( wxCommandEvent& )
 {
     m_chatPanel->clearAll();
-    m_kb.clear();
 }
 
 
@@ -406,7 +521,9 @@ bool DIALOG_AI_SCHEMATIC_REVIEW::preprocessInput( const wxString& aInput )
         return true;
     }
 
-    if( cmd == wxT( "检查" ) || cmd == wxT( "review" ) )
+    // Only the bare command requests the local checklist. Questions such as
+    // "检查 U1 的供电网络" must reach the assistant instead of losing their arguments.
+    if( ( cmd == wxT( "检查" ) || cmd == wxT( "review" ) ) && args.IsEmpty() )
     {
         m_chatPanel->appendMsg( wxT( "AI" ), cmdReview() );
         return true;
@@ -676,7 +793,160 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::cmdReview() const
 
 void DIALOG_AI_SCHEMATIC_REVIEW::rebuildCache() const
 {
+    bool refreshConnections = false;
+    for( const auto& path : m_frame->Schematic().Hierarchy() )
+    {
+        if( !path.LastScreen() )
+            continue;
+        for( SCH_ITEM* item : path.LastScreen()->Items() )
+        {
+            if( item->IsConnectable() && item->IsConnectivityDirty() )
+                refreshConnections = true;
+            if( item->Type() == SCH_SYMBOL_T )
+                for( SCH_PIN* pin : static_cast<SCH_SYMBOL*>( item )->GetPins( &path ) )
+                    if( pin->IsConnectivityDirty() || !pin->Connection( &path ) )
+                        refreshConnections = true;
+            if( refreshConnections )
+                break;
+        }
+        if( refreshConnections )
+            break;
+    }
+    // Undo replaces symbol pins and invalidates their connection data. Rebuild the graph
+    // before taking a snapshot; NO_CLEANUP leaves design items and undo history unchanged.
+    if( refreshConnections )
+        m_frame->RecalculateConnections( nullptr, NO_CLEANUP );
     m_model.Rebuild( m_frame->Schematic() );
+}
+
+void DIALOG_AI_SCHEMATIC_REVIEW::registerAgentTools()
+{
+    using nlohmann::json;
+    const wxString empty = wxT( R"({"type":"object","properties":{},"additionalProperties":false})" );
+    const wxString refSchema = wxT(
+            R"({"type":"object","properties":{"ref":{"type":"string","minLength":1,"maxLength":100}},"required":["ref"],"additionalProperties":false})" );
+    auto ref = []( const wxString& args )
+    {
+        return wxString::FromUTF8( json::parse( args.utf8_string() ).at( "ref" ).get<std::string>() );
+    };
+    m_tools.addTool( { wxT( "schematic_summary" ), _( "读取最新原理图的元件、网络和检查统计。" ), empty,
+                       [this]( const wxString& )
+                       {
+                           rebuildCache();
+                           return cmdSummary();
+                       } } );
+    m_tools.addTool( { wxT( "schematic_component" ), _( "查找元件的值、字段和所有引脚连接。" ), refSchema,
+                       [this, ref]( const wxString& args )
+                       {
+                           rebuildCache();
+                           return cmdFind( ref( args ) );
+                       } } );
+    m_tools.addTool( { wxT( "schematic_trace" ), _( "追踪元件引脚与其他元件之间的网络连接。" ), refSchema,
+                       [this, ref]( const wxString& args )
+                       {
+                           rebuildCache();
+                           return cmdTrace( ref( args ) );
+                       } } );
+    m_tools.addTool(
+            { wxT( "schematic_net" ), _( "读取指定网络的全部引脚。" ),
+              wxT( R"({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":300}},"required":["name"],"additionalProperties":false})" ),
+              [this]( const wxString& args )
+              {
+                  rebuildCache();
+                  return cmdNet( wxString::FromUTF8( json::parse( args.utf8_string() )["name"].get<std::string>() ) );
+              } } );
+    m_tools.addTool(
+            { wxT( "schematic_check" ),
+              _( "重新进行确定性预检查：缺失字段、单引脚网络、输出冲突等，并读取已有 ERC 标记。不是完整 ERC。" ), empty,
+              [this]( const wxString& )
+              {
+                  rebuildCache();
+                  return cmdReview();
+              } } );
+    m_tools.addTool(
+            { wxT( "search_knowledge" ), _( "按问题检索已上传的参考资料。" ),
+              wxT( R"({"type":"object","properties":{"query":{"type":"string","maxLength":1000}},"required":["query"],"additionalProperties":false})" ),
+              [this]( const wxString& args )
+              {
+                  return m_kb.retrieveContext(
+                          wxString::FromUTF8( json::parse( args.utf8_string() )["query"].get<std::string>() ), 7000 );
+              } } );
+
+    // Resolve the target again for both preview and execution. A model must provide the old value.
+    auto target = [this]( const wxString& args ) -> std::pair<SCH_SYMBOL*, SCH_SCREEN*>
+    {
+        json        j = json::parse( args.utf8_string() );
+        wxString    reference = wxString::FromUTF8( j.at( "ref" ).get<std::string>() );
+        wxString    expected = wxString::FromUTF8( j.at( "expected_value" ).get<std::string>() );
+        SCH_SYMBOL* found = nullptr;
+        SCH_SCREEN* screen = nullptr;
+        int         matches = 0;
+        for( const auto& path : m_frame->Schematic().Hierarchy() )
+        {
+            if( !path.LastScreen() )
+                continue;
+            for( SCH_ITEM* item : path.LastScreen()->Items() )
+            {
+                if( item->Type() != SCH_SYMBOL_T )
+                    continue;
+                auto* symbol = static_cast<SCH_SYMBOL*>( item );
+                if( symbol->GetRef( &path ).CmpNoCase( reference ) == 0 )
+                {
+                    found = symbol;
+                    screen = path.LastScreen();
+                    ++matches;
+                }
+            }
+        }
+        if( matches != 1 )
+            throw std::runtime_error( "Reference must identify one single-unit symbol instance." );
+        int instances = 0;
+        for( const auto& path : m_frame->Schematic().Hierarchy() )
+            if( path.LastScreen() == screen )
+                ++instances;
+        if( instances != 1 || found->IsMultiUnit() || found->GetEditFlags() != 0 )
+            throw std::runtime_error(
+                    "Shared hierarchical sheets or symbols being edited cannot be changed by this tool." );
+        if( found->GetField( FIELD_T::VALUE )->GetText() != expected )
+            throw std::runtime_error( "The symbol value changed. Query it again before proposing a change." );
+        if( !m_frame->Schematic().GetCurrentVariant().IsEmpty() )
+            throw std::runtime_error( "Variant-specific values must be edited in the symbol properties dialog." );
+        return { found, screen };
+    };
+    m_tools.addTool(
+            { wxT( "set_symbol_value" ),
+              _( "修改一个原理图元件的值。先查询 expected_value；用户确认预览后应用，可撤销。" ),
+              wxT( R"({"type":"object","properties":{"ref":{"type":"string","minLength":1,"maxLength":100},"expected_value":{"type":"string","maxLength":1000},"value":{"type":"string","minLength":1,"maxLength":1000}},"required":["ref","expected_value","value"],"additionalProperties":false})" ),
+              [this, target]( const wxString& args )
+              {
+                  auto [symbol, screen] = target( args );
+                  json       j = json::parse( args.utf8_string() );
+                  wxString   value = wxString::FromUTF8( j["value"].get<std::string>() );
+                  SCH_COMMIT commit( m_frame );
+                  commit.Modify( symbol, screen );
+                  symbol->GetField( FIELD_T::VALUE )->SetText( value );
+                  commit.Push( _( "AI 修改元件值" ) );
+                  rebuildCache();
+                  return wxString::FromUTF8(
+                          json( { { "applied", true },
+                                  { "value", symbol->GetField( FIELD_T::VALUE )->GetText().utf8_string() },
+                                  { "value_verified", symbol->GetField( FIELD_T::VALUE )->GetText() == value },
+                                  { "precheck_findings", m_model.Findings().size() },
+                                  { "undo_available", true },
+                                  { "full_erc_run", false } } )
+                                  .dump() );
+              },
+              true,
+              [target]( const wxString& args )
+              {
+                  target( args );
+                  json j = json::parse( args.utf8_string() );
+                  return wxString::Format(
+                          _( "修改元件 %s 的值：\n%s → %s\n\n可在原理图编辑器中撤销。修改后仍需检查设计要求。" ),
+                          wxString::FromUTF8( j["ref"].get<std::string>() ),
+                          wxString::FromUTF8( j["expected_value"].get<std::string>() ),
+                          wxString::FromUTF8( j["value"].get<std::string>() ) );
+              } } );
 }
 
 
@@ -736,7 +1006,7 @@ nlohmann::json DIALOG_AI_SCHEMATIC_REVIEW::sch_extractExtensions( SCHEMATIC* aSc
     {
         if( count++ >= 20 ) break;
         nlohmann::json pn;
-        pn["name"] = n.ToStdString();
+        pn["name"] = n.utf8_string();
         pn["load"] = c;
         pnets.push_back( pn );
     }

@@ -10,6 +10,7 @@
  */
 
 #include "ai_api_client.h"
+#include "ai_agent_protocol.h"
 
 #include <kicad_curl/kicad_curl_easy.h>
 #include <nlohmann/json.hpp>
@@ -37,19 +38,56 @@ void aiLog( const wxString& aMsg )
     wxFileName fn( s_logPath );
     fn.Mkdir( wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL );
 
-    std::ofstream ofs( s_logPath.ToStdString(), std::ios::app );
+    std::ofstream ofs( s_logPath.utf8_string(), std::ios::app );
     if( ofs.is_open() )
     {
         // Timestamp
         wxDateTime now = wxDateTime::Now();
-        ofs << now.Format( wxT( "%Y-%m-%d %H:%M:%S" ) ).ToStdString()
-            << " " << aMsg.ToStdString() << std::endl;
+        ofs << now.Format( wxT( "%Y-%m-%d %H:%M:%S" ) ).utf8_string() << " " << aMsg.utf8_string() << std::endl;
     }
 }
 
 
 AI_API_CLIENT::AI_API_CLIENT()
 {
+}
+
+nlohmann::json AI_API_CLIENT::callAgent( const nlohmann::json& aMessages, const nlohmann::json& aTools,
+                                        bool aAllowToolCalls )
+{
+    m_lastError.Clear();
+    try
+    {
+        bool anthropic = apiFormat() == AI_API_FORMAT::ANTHROPIC;
+        auto request = ai_agent::BuildRequest( m_settings.model.utf8_string(), anthropic, aMessages,
+                                               aTools, aAllowToolCalls );
+        KICAD_CURL_EASY curl;
+        curl.SetURL( m_settings.endpoint.utf8_string() );
+        curl.SetHeader( "Content-Type", "application/json" );
+        if( anthropic )
+        {
+            curl.SetHeader( "x-api-key", m_settings.apiKey.utf8_string() );
+            curl.SetHeader( "anthropic-version", "2023-06-01" );
+        }
+        else
+            curl.SetHeader( "Authorization", "Bearer " + m_settings.apiKey.utf8_string() );
+        curl.SetPostFields( request.dump() );
+        curl.SetTimeout( 120 );
+        if( curl.Perform() != 0 )
+            throw std::runtime_error( "Agent network request failed." );
+        if( curl.GetResponseStatusCode() != 200 )
+        {
+            m_lastError = wxString::Format( _( "智能体请求失败，HTTP %d。请检查模型是否支持工具调用。" ),
+                                            curl.GetResponseStatusCode() );
+            return nullptr;
+        }
+        return ai_agent::ParseReply( nlohmann::json::parse( curl.GetBuffer() ), anthropic );
+    }
+    catch( const std::exception& e )
+    {
+        m_lastError = wxString::FromUTF8( e.what() );
+        return nullptr;
+    }
 }
 
 
@@ -112,7 +150,7 @@ AI_API_FORMAT AI_API_CLIENT::apiFormat() const
 {
     wxString url = m_settings.endpoint.Lower();
 
-    if( url.Contains( wxT( "api.anthropic.com" ) ) )
+    if( url.Contains( wxT( "anthropic" ) ) || url.EndsWith( wxT( "/messages" ) ) )
         return AI_API_FORMAT::ANTHROPIC;
 
     return AI_API_FORMAT::OPENAI;
@@ -125,7 +163,7 @@ wxString AI_API_CLIENT::buildRequestBody( const wxString& aUserMessage, bool aSt
 
     if( apiFormat() == AI_API_FORMAT::ANTHROPIC )
     {
-        request["model"]      = m_settings.model.ToStdString();
+        request["model"] = m_settings.model.utf8_string();
         request["max_tokens"] = 4096;
 
         if( aStream )
@@ -136,7 +174,7 @@ wxString AI_API_CLIENT::buildRequestBody( const wxString& aUserMessage, bool aSt
             systemPrompt = m_history[0].content;
 
         if( !systemPrompt.IsEmpty() )
-            request["system"] = systemPrompt.ToStdString();
+            request["system"] = systemPrompt.utf8_string();
 
         request["messages"] = nlohmann::json::array();
 
@@ -145,20 +183,15 @@ wxString AI_API_CLIENT::buildRequestBody( const wxString& aUserMessage, bool aSt
             if( m_history[i].role == wxT( "system" ) )
                 continue;
 
-            request["messages"].push_back( {
-                    { "role", m_history[i].role.ToStdString() },
-                    { "content", m_history[i].content.ToStdString() }
-            } );
+            request["messages"].push_back( { { "role", m_history[i].role.utf8_string() },
+                                             { "content", m_history[i].content.utf8_string() } } );
         }
 
-        request["messages"].push_back( {
-                { "role", "user" },
-                { "content", aUserMessage.ToStdString() }
-        } );
+        request["messages"].push_back( { { "role", "user" }, { "content", aUserMessage.utf8_string() } } );
     }
     else
     {
-        request["model"]       = m_settings.model.ToStdString();
+        request["model"] = m_settings.model.utf8_string();
         request["temperature"] = 0.3;
         request["max_tokens"]  = 4096;
 
@@ -169,16 +202,11 @@ wxString AI_API_CLIENT::buildRequestBody( const wxString& aUserMessage, bool aSt
 
         for( const AI_MESSAGE& msg : m_history )
         {
-            request["messages"].push_back( {
-                    { "role", msg.role.ToStdString() },
-                    { "content", msg.content.ToStdString() }
-            } );
+            request["messages"].push_back(
+                    { { "role", msg.role.utf8_string() }, { "content", msg.content.utf8_string() } } );
         }
 
-        request["messages"].push_back( {
-                { "role", "user" },
-                { "content", aUserMessage.ToStdString() }
-        } );
+        request["messages"].push_back( { { "role", "user" }, { "content", aUserMessage.utf8_string() } } );
     }
 
     return wxString::FromUTF8( request.dump() );
@@ -238,23 +266,23 @@ wxString AI_API_CLIENT::callBlocking( const wxString& aUserMessage )
                              isAnthropic ? wxT( "Anthropic" ) : wxT( "OpenAI" ) ) );
 
     KICAD_CURL_EASY curl;
-    curl.SetURL( m_settings.endpoint.ToStdString() );
+    curl.SetURL( m_settings.endpoint.utf8_string() );
     curl.SetHeader( "Content-Type", "application/json" );
 
     if( isAnthropic )
     {
-        curl.SetHeader( "x-api-key", m_settings.apiKey.ToStdString() );
+        curl.SetHeader( "x-api-key", m_settings.apiKey.utf8_string() );
         curl.SetHeader( "anthropic-version", "2023-06-01" );
     }
     else
     {
-        curl.SetHeader( "Authorization", "Bearer " + m_settings.apiKey.ToStdString() );
+        curl.SetHeader( "Authorization", "Bearer " + m_settings.apiKey.utf8_string() );
     }
 
     wxString body = buildRequestBody( aUserMessage, false );
     aiLog( wxT( "Request body (len=" ) + wxString::Format(wxT("%zu"), body.length()) + wxT( "): " ) + body.Left( 3000 ) );
 
-    curl.SetPostFields( body.ToStdString() );
+    curl.SetPostFields( body.utf8_string() );
     curl.SetTimeout( 120 );
 
     int result = curl.Perform();
@@ -320,7 +348,7 @@ static int processSSEDataLine( const wxString& aJsonStr, wxString& aFullResponse
 
     try
     {
-        nlohmann::json chunkJson = nlohmann::json::parse( aJsonStr.ToStdString() );
+        nlohmann::json chunkJson = nlohmann::json::parse( aJsonStr.utf8_string() );
 
         // Auto-detect format from first data chunk
         if( aFormatDetected == 0 )
@@ -421,23 +449,23 @@ bool AI_API_CLIENT::callStreaming(
 
     {
         KICAD_CURL_EASY curl;
-        curl.SetURL( endpoint.ToStdString() );
+        curl.SetURL( endpoint.utf8_string() );
         curl.SetHeader( "Content-Type", "application/json" );
 
         if( isAnthropic )
         {
-            curl.SetHeader( "x-api-key", apiKey.ToStdString() );
+            curl.SetHeader( "x-api-key", apiKey.utf8_string() );
             curl.SetHeader( "anthropic-version", "2023-06-01" );
         }
         else
         {
-            curl.SetHeader( "Authorization", "Bearer " + apiKey.ToStdString() );
+            curl.SetHeader( "Authorization", "Bearer " + apiKey.utf8_string() );
         }
 
         wxString body = buildRequestBody( aUserMessage, true );
         aiLog( wxT( "Request body (len=" ) + wxString::Format(wxT("%zu"), body.length()) + wxT( "): " ) + body.Left( 3000 ) );
 
-        curl.SetPostFields( body.ToStdString() );
+        curl.SetPostFields( body.utf8_string() );
         curl.SetTimeout( 180 );
         curl.SetStallTimeout( 10, 30 );
         curl.SetHeader( "Accept", "text/event-stream" );

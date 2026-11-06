@@ -732,6 +732,10 @@ set( COMMON_IMPORT_GFX_SRCS
     import_gfx/dxf_import_plugin.cpp
     import_gfx/svg_import_plugin.cpp
     ai/ai_api_client.cpp
+    ai/ai_agent_protocol.cpp
+    ai/ai_memory.cpp
+    ai/ai_memory_dialog.cpp
+    ai/ai_history_dialog.cpp
     ai/ai_settings.cpp
     ai/ai_image_utils.cpp
     ai/ai_chat_panel.cpp

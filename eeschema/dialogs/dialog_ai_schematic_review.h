@@ -6,6 +6,7 @@
 
 #include <ai/ai_knowledge_base.h>
 #include <ai/ai_review_templates.h>
+#include <ai/ai_tool_executor.h>
 #include <dialog_shim.h>
 #include "schematic_ai_model.h"
 #include <nlohmann/json.hpp>
@@ -37,6 +38,7 @@ private:
     void onRefreshTimer( wxTimerEvent& );
     void updateStats() const;
     void rebuildCache() const;
+    void     registerAgentTools();
 
     static nlohmann::json sch_extractExtensions( SCHEMATIC* aSch );
 
@@ -51,6 +53,7 @@ private:
     mutable SCHEMATIC_AI_MODEL m_model;
 
     AI_CHAT_PANEL*    m_chatPanel;
+    AI_TOOL_EXECUTOR  m_tools;
     wxStaticText*     m_statsLabel = nullptr;
     wxTimer           m_refreshTimer;
     SCH_EDIT_FRAME*   m_frame;
