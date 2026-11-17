@@ -1,5 +1,6 @@
 /* KiCad AI - 原理图侧边栏 */
 #include "panel_ai_sidebar.h"
+#include <ai/ai_calcbook_bridge.h>
 #include <sch_connection.h>
 #include <sch_edit_frame.h>
 #include <sch_screen.h>
@@ -135,6 +136,22 @@ PANEL_AI_SIDEBAR::PANEL_AI_SIDEBAR( wxWindow* aParent, SCH_EDIT_FRAME* aFrame )
     auto* ms = new wxBoxSizer( wxVERTICAL );
     m_chat = new AI_CHAT_PANEL( this, &m_tools );
     m_chat->setTitle( _( "原理图助手" ) );
-    m_chat->setContextFn( [=](const wxString&)->wxString{ return schCtx(aFrame); });
+
+    // 计算书工具：数值与排版交给本地 Python 后端
+    AI_CALCBOOK::RegisterTools(
+            m_tools,
+            [=]() -> wxString
+            {
+                wxFileName schematic( aFrame->Schematic().GetFileName() );
+
+                if( schematic.IsOk() && !schematic.GetPath().IsEmpty() )
+                    return schematic.GetPath() + wxT( "/calcbook" );
+
+                return wxFileName( wxFileName::GetTempDir(), wxEmptyString ).GetPath()
+                       + wxT( "/kicad-calcbook-out" );
+            } );
+
+    m_chat->setContextFn( [=]( const wxString& ) -> wxString
+                          { return schCtx( aFrame ) + AI_CALCBOOK::PromptExtension(); } );
     ms->Add( m_chat, 1, wxEXPAND ); SetSizer( ms );
 }

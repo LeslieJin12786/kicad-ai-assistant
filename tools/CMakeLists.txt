@@ -22,3 +22,4 @@ target_link_libraries( utf8_tests
     )
 
 add_subdirectory( newstroke )
+add_subdirectory( calcbook )

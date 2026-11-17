@@ -39,6 +39,8 @@ private:
     void updateStats() const;
     void rebuildCache() const;
     void     registerAgentTools();
+    /// 注册计算书工具（calc_book_*），后端是本地 Python 计算引擎
+    void     registerCalcBookTools();
 
     static nlohmann::json sch_extractExtensions( SCHEMATIC* aSch );
 

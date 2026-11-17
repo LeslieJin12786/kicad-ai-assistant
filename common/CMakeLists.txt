@@ -743,6 +743,7 @@ set( COMMON_IMPORT_GFX_SRCS
     ai/ai_chat_webview.cpp
     ai/ai_review_templates.cpp
     ai/ai_review_rules.cpp
+    ai/ai_calcbook_bridge.cpp
     ai/ai_knowledge_base.cpp
     ai/ai_plugin.cpp
     ai/ai_tool_executor.cpp

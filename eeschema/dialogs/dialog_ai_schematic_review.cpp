@@ -6,6 +6,7 @@
 
 #include <ai/ai_chat_panel.h>
 #include <ai/ai_review_rules.h>
+#include <ai/ai_calcbook_bridge.h>
 #include <ai/ai_settings.h>
 #include <erc/erc_settings.h>
 #include <marker_base.h>
@@ -583,6 +584,7 @@ wxString DIALOG_AI_SCHEMATIC_REVIEW::systemPrompt( const wxString& aQuery ) cons
             p += wxT( "## 知识库参考资料\n" ) + ksr + wxT( "\n" );
     }
 
+    p += AI_CALCBOOK::PromptExtension();
     p += buildContext();
     return p;
 }
@@ -947,6 +949,26 @@ void DIALOG_AI_SCHEMATIC_REVIEW::registerAgentTools()
                           wxString::FromUTF8( j["expected_value"].get<std::string>() ),
                           wxString::FromUTF8( j["value"].get<std::string>() ) );
               } } );
+
+    registerCalcBookTools();
+}
+
+
+void DIALOG_AI_SCHEMATIC_REVIEW::registerCalcBookTools()
+{
+    // 生成物放在原理图旁边的 calcbook/ 目录，用户容易找到
+    auto outputDir = [this]() -> wxString
+    {
+        wxFileName schematic( m_frame->Schematic().GetFileName() );
+
+        if( schematic.IsOk() && !schematic.GetPath().IsEmpty() )
+            return schematic.GetPath() + wxT( "/calcbook" );
+
+        return wxFileName( wxFileName::GetTempDir(), wxEmptyString ).GetPath()
+               + wxT( "/kicad-calcbook-out" );
+    };
+
+    AI_CALCBOOK::RegisterTools( m_tools, outputDir );
 }
 
 

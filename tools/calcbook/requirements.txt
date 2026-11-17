@@ -1,0 +1,5 @@
+pint>=0.24
+sympy>=1.12
+python-docx>=1.1
+pypdf>=4.0
+matplotlib>=3.8
