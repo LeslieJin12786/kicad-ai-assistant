@@ -2208,11 +2208,17 @@ void SHAPE_POLY_SET::SimplifyOutlines( int aTolerance )
 
 int SHAPE_POLY_SET::NormalizeAreaOutlines()
 {
+    if( m_polys.empty() )
+        return -1;
+
     // We are expecting only one main outline, but this main outline can have holes
     // if holes: combine holes and remove them from the main outline.
     // Note also we are usingin polygon
     // calculations, but it is not mandatory. It is used mainly
     // because there is usually only very few vertices in area outlines
+    if( m_polys.empty() )
+        return -1;
+
     SHAPE_POLY_SET::POLYGON& outline = Polygon( 0 );
     SHAPE_POLY_SET holesBuffer;
 

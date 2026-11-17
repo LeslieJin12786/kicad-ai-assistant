@@ -36,6 +36,8 @@ class DIALOG_ERC;
 class SYMBOL_DIFF_WIDGET;
 
 
+class DIALOG_AI_SCHEMATIC_REVIEW;
+
 class SCH_INSPECTION_TOOL : public wxEvtHandler, public SCH_TOOL_BASE<SCH_BASE_FRAME>
 {
 public:
@@ -65,6 +67,8 @@ public:
 
     int ShowBusSyntaxHelp( const TOOL_EVENT& aEvent );
 
+    int AiSchematicReview( const TOOL_EVENT& aEvent );
+
     int CheckSymbol( const TOOL_EVENT& aEvent );
     int DiffSymbol( const TOOL_EVENT& aEvent );
     void DiffSymbol( SCH_SYMBOL* aSymbol );
@@ -84,6 +88,7 @@ private:
 
 private:
     HTML_MESSAGE_BOX* m_busSyntaxHelp;
+    DIALOG_AI_SCHEMATIC_REVIEW* m_aiSchematicReview = nullptr;
 };
 
 #endif /* SCH_INSPECTION_TOOL_H */

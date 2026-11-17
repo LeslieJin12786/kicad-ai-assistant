@@ -789,32 +789,50 @@ public:
     /// Return the aIndex-th subpolygon in the set
     POLYGON& Polygon( int aIndex )
     {
+        static POLYGON emptyPoly;
+        if( aIndex < 0 || static_cast<size_t>( aIndex ) >= m_polys.size() )
+            return emptyPoly;
         return m_polys[aIndex];
     }
 
     const POLYGON& Polygon( int aIndex ) const
     {
-        return m_polys[aIndex];
+        static const POLYGON emptyPoly;
+        return ( aIndex >= 0 && static_cast<size_t>( aIndex ) < m_polys.size() ) ? m_polys[aIndex] : emptyPoly;
     }
 
     const TRIANGULATED_POLYGON* TriangulatedPolygon( int aIndex ) const
     {
+        if( aIndex < 0 || static_cast<size_t>( aIndex ) >= m_triangulatedPolys.size() )
+            return nullptr;
+
         return m_triangulatedPolys[aIndex].get();
     }
 
     const SHAPE_LINE_CHAIN& COutline( int aIndex ) const
     {
+        static SHAPE_LINE_CHAIN emptyChain;
+        if( aIndex < 0 || static_cast<size_t>( aIndex ) >= m_polys.size() || m_polys[aIndex].empty() )
+            return emptyChain;
+
         return m_polys[aIndex][0];
     }
 
     const SHAPE_LINE_CHAIN& CHole( int aOutline, int aHole ) const
     {
+        static SHAPE_LINE_CHAIN emptyChain;
+        if( aOutline < 0 || static_cast<size_t>( aOutline ) >= m_polys.size() )
+            return emptyChain;
+        if( aHole < 0 || static_cast<size_t>( aHole + 1 ) >= m_polys[aOutline].size() )
+            return emptyChain;
+
         return m_polys[aOutline][aHole + 1];
     }
 
     const POLYGON& CPolygon( int aIndex ) const
     {
-        return m_polys[aIndex];
+        static const POLYGON emptyPoly;
+        return ( aIndex >= 0 && static_cast<size_t>( aIndex ) < m_polys.size() ) ? m_polys[aIndex] : emptyPoly;
     }
 
     const std::vector<POLYGON>& CPolygons() const { return m_polys; }

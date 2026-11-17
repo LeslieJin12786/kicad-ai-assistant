@@ -31,6 +31,7 @@ set( QA_COMMON_SRCS
     wximage_test_utils.cpp
 
     test_angle_item.cpp
+    test_ai_agent.cpp
 
     test_array_axis.cpp
     test_atomic_save.cpp

@@ -85,6 +85,28 @@ static size_t stream_write_callback( void* aContents, size_t aSize, size_t aNmem
 }
 
 
+struct CHUNK_CALLBACK_DATA
+{
+    std::string*          buffer;
+    const CHUNK_CALLBACK* callback;
+};
+
+
+static size_t chunked_write_callback( void* aContents, size_t aSize, size_t aNmemb, void* aUserp )
+{
+    size_t realsize = aSize * aNmemb;
+
+    CHUNK_CALLBACK_DATA* data = static_cast<CHUNK_CALLBACK_DATA*>( aUserp );
+
+    data->buffer->append( static_cast<const char*>( aContents ), realsize );
+
+    if( *data->callback )
+        (*data->callback)( std::string( static_cast<const char*>( aContents ), realsize ) );
+
+    return realsize;
+}
+
+
 #if LIBCURL_VERSION_NUM >= 0x072000 // 7.32.0
 
 static int xferinfo( void* aProgress, curl_off_t aDLtotal, curl_off_t aDLnow, curl_off_t aULtotal,
@@ -215,6 +237,17 @@ int KICAD_CURL_EASY::Perform()
 
     // bonus: retain worst case memory allocation, should re-use occur
     m_buffer.clear();
+
+    // Only override the write callback when chunked delivery was requested --
+    // otherwise leave whatever the constructor (or SetOutputStream()) configured
+    // alone, so existing callers are unaffected.
+    CHUNK_CALLBACK_DATA chunkData{ &m_buffer, &m_chunkCallback };
+
+    if( m_chunkCallback )
+    {
+        curl_easy_setopt( m_CURL, CURLOPT_WRITEFUNCTION, chunked_write_callback );
+        curl_easy_setopt( m_CURL, CURLOPT_WRITEDATA, static_cast<void*>( &chunkData ) );
+    }
 
     return curl_easy_perform( m_CURL );
 }
@@ -352,6 +385,13 @@ bool KICAD_CURL_EASY::SetOutputStream( const std::ostream* aOutput )
 {
     curl_easy_setopt( m_CURL, CURLOPT_WRITEFUNCTION, stream_write_callback );
     curl_easy_setopt( m_CURL, CURLOPT_WRITEDATA, reinterpret_cast<const void*>( aOutput ) );
+    return true;
+}
+
+
+bool KICAD_CURL_EASY::SetChunkCallback( CHUNK_CALLBACK aCallback )
+{
+    m_chunkCallback = std::move( aCallback );
     return true;
 }
 

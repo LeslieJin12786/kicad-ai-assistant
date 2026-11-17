@@ -78,6 +78,13 @@ TOOL_ACTION SCH_ACTIONS::showBusSyntaxHelp( TOOL_ACTION_ARGS()
         .FriendlyName( _( "Show Bus Syntax Help" ) )
         .Icon( BITMAPS::bus_definition_tool ) );
 
+TOOL_ACTION SCH_ACTIONS::aiSchematicReview( TOOL_ACTION_ARGS()
+        .Name( "eeschema.InspectionTool.AiSchematicReview" )
+        .Scope( AS_GLOBAL )
+        .FriendlyName( _( "AI Schematic Review" ) )
+        .Tooltip( _( "Extract schematic context data for AI-assisted review" ) )
+        .Icon( BITMAPS::editor ) );
+
 TOOL_ACTION SCH_ACTIONS::showSimulator( TOOL_ACTION_ARGS()
         .Name( "eeschema.EditorControl.showSimulator" )
         .Scope( AS_GLOBAL )

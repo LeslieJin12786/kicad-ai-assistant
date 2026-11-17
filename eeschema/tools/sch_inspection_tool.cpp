@@ -24,6 +24,7 @@
 
 #include "tools/sch_inspection_tool.h"
 #include "dialog_change_symbols.h"
+#include <dialogs/dialog_ai_schematic_review.h>
 
 #include <sch_symbol.h>
 #include <id.h>
@@ -319,6 +320,25 @@ int SCH_INSPECTION_TOOL::ShowBusSyntaxHelp( const TOOL_EVENT& aEvent )
 }
 
 
+int SCH_INSPECTION_TOOL::AiSchematicReview( const TOOL_EVENT& aEvent )
+{
+    SCH_EDIT_FRAME* schEditorFrame = dynamic_cast<SCH_EDIT_FRAME*>( m_frame );
+
+    wxCHECK( schEditorFrame, 0 );
+
+    if( m_aiSchematicReview )
+    {
+        m_aiSchematicReview->Show( true );
+        m_aiSchematicReview->Raise();
+        return 0;
+    }
+
+    m_aiSchematicReview = new DIALOG_AI_SCHEMATIC_REVIEW( schEditorFrame );
+    m_aiSchematicReview->Show( true );
+    return 0;
+}
+
+
 int SCH_INSPECTION_TOOL::DiffSymbol( const TOOL_EVENT& aEvent )
 {
     SCH_EDIT_FRAME* schEditorFrame = dynamic_cast<SCH_EDIT_FRAME*>( m_frame );
@@ -583,6 +603,7 @@ void SCH_INSPECTION_TOOL::setTransitions()
     Go( &SCH_INSPECTION_TOOL::DiffSymbol,            SCH_ACTIONS::diffSymbol.MakeEvent() );
     Go( &SCH_INSPECTION_TOOL::RunSimulation,         SCH_ACTIONS::showSimulator.MakeEvent() );
     Go( &SCH_INSPECTION_TOOL::ShowBusSyntaxHelp,     SCH_ACTIONS::showBusSyntaxHelp.MakeEvent() );
+    Go( &SCH_INSPECTION_TOOL::AiSchematicReview,     SCH_ACTIONS::aiSchematicReview.MakeEvent() );
 
     Go( &SCH_INSPECTION_TOOL::ShowDatasheet,         ACTIONS::showDatasheet.MakeEvent() );
 

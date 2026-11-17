@@ -287,6 +287,9 @@ void SCH_EDIT_FRAME::doReCreateMenuBar()
     inspectMenu->AppendSeparator();
     inspectMenu->Add( SCH_ACTIONS::showSimulator );
 
+    inspectMenu->AppendSeparator();
+    inspectMenu->Add( SCH_ACTIONS::aiSchematicReview );
+
 
     //-- Tools menu -----------------------------------------------
     //

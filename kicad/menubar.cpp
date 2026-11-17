@@ -235,6 +235,9 @@ void KICAD_MANAGER_FRAME::doReCreateMenuBar()
         pcmMenuItem->Enable( false );
     }
 
+    // AI Assistant disabled for now
+    // toolsMenu->Add( KICAD_MANAGER_ACTIONS::showAiAssistant );
+
     toolsMenu->AppendSeparator();
     toolsMenu->Add( _( "Edit Local File..." ),
                     _( "Edit local file in text editor" ),

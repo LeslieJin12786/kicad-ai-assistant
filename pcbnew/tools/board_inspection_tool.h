@@ -34,6 +34,7 @@
 
 class CONNECTIVITY_DATA;
 class FOOTPRINT_DIFF_WIDGET;
+class DIALOG_AI_LAYOUT_ANALYSIS;
 
 
 /**
@@ -54,6 +55,7 @@ public:
      * Show dialog with board statistics.
      */
     int ShowBoardStatistics( const TOOL_EVENT& aEvent );
+    int AiLayoutAnalysis( const TOOL_EVENT& aEvent );
 
     ///< Highlight net belonging to the item under the cursor.
     int HighlightNet( const TOOL_EVENT& aEvent );
@@ -149,6 +151,7 @@ private:
     std::set<int>       m_lastHighlighted;      // For toggling between last two highlighted nets
 
     CONNECTIVITY_DATA*  m_dynamicData;      // Cached connectivity data from the selection
+    DIALOG_AI_LAYOUT_ANALYSIS* m_aiLayoutAnalysis = nullptr;
 };
 
 #endif //BOARD_INSPECTION_TOOL_H

@@ -65,6 +65,10 @@ struct curl_slist;
 typedef std::function<int( size_t, size_t, size_t, size_t )> TRANSFER_CALLBACK;
 struct CURL_PROGRESS;
 
+/// Called with each contiguous chunk of response body bytes as they arrive
+/// during Perform(). Runs synchronously on whatever thread called Perform().
+typedef std::function<void( const std::string& )> CHUNK_CALLBACK;
+
 
 class KICOMMON_API KICAD_CURL_EASY
 {
@@ -150,6 +154,19 @@ public:
     bool SetOutputStream( const std::ostream* aOutput );
 
     /**
+     * Set a callback invoked with each chunk of response body bytes as they arrive,
+     * in addition to (not instead of) the normal buffering done by GetBuffer().
+     * Enables true incremental/streaming consumption of a response instead of
+     * waiting for Perform() to return. The callback runs synchronously on the
+     * thread that called Perform() -- the caller is responsible for any
+     * synchronization needed to hand data off to another thread.
+     *
+     * @param aCallback receives each raw chunk as it is written by CURL.
+     * @return true (always succeeds; stored for use by the next Perform() call)
+     */
+    bool SetChunkCallback( CHUNK_CALLBACK aCallback );
+
+    /**
      * Set the connection timeout in seconds.
      *
      * This controls how long CURL will wait for a connection to be established.
@@ -209,6 +226,7 @@ private:
     std::string                         m_buffer;
     std::unique_ptr<CURL_PROGRESS>      progress;
     std::shared_lock<std::shared_mutex> m_curlSharedLock;
+    CHUNK_CALLBACK                      m_chunkCallback;
 };
 
 

@@ -52,7 +52,9 @@
 #include <wx/dir.h>
 #include <wx/filedlg.h>
 #include <wx/ffile.h>
+#include <wx/filename.h>
 #include "dialog_pcm.h"
+#include "dialogs/dialog_ai_assistant.h"
 #include <project/project_archiver.h>
 #include <project_tree_pane.h>
 #include <project_tree.h>
@@ -972,6 +974,43 @@ int KICAD_MANAGER_CONTROL::ShowPluginManager( const TOOL_EVENT& aEvent )
 }
 
 
+int KICAD_MANAGER_CONTROL::ShowAiAssistant( const TOOL_EVENT& aEvent )
+{
+    // KiCad 管理器 AI 助手已禁用 — Edge WebView2 关闭时 COM 清理会死锁主线程。
+    // 请使用 PCB 编辑器或原理图编辑器的 AI 助手（基于 AI_CHAT_PANEL，无 WebView2）。
+    wxLogTrace( "ai", "KiCad manager AI assistant is disabled. Use PCB/Schematic AI assistant instead." );
+    return 0;
+
+    /*
+    wxString projectInfo;
+
+    if( m_frame->IsProjectActive() )
+    {
+        wxString projectPath = m_frame->GetProjectFileName();
+        wxFileName fn( projectPath );
+        wxString projectName = fn.GetName();
+        projectInfo = wxString::Format( _( "Current Project:\n  Name: %s\n  Path: %s" ),
+                                        projectName, projectPath );
+    }
+    else
+    {
+        projectInfo = _( "No project loaded" );
+    }
+
+    if( m_aiAssistant )
+    {
+        m_aiAssistant->Show( true );
+        m_aiAssistant->Raise();
+        return 0;
+    }
+
+    m_aiAssistant = new DIALOG_AI_ASSISTANT( m_frame, projectInfo );
+    m_aiAssistant->Show( true );
+    return 0;
+    */
+}
+
+
 void KICAD_MANAGER_CONTROL::setTransitions()
 {
     Go( &KICAD_MANAGER_CONTROL::NewProject,         KICAD_MANAGER_ACTIONS::newProject.MakeEvent() );
@@ -1008,4 +1047,6 @@ void KICAD_MANAGER_CONTROL::setTransitions()
     Go( &KICAD_MANAGER_CONTROL::Execute,            KICAD_MANAGER_ACTIONS::editOtherPCB.MakeEvent() );
 
     Go( &KICAD_MANAGER_CONTROL::ShowPluginManager,  KICAD_MANAGER_ACTIONS::showPluginManager.MakeEvent() );
+    // AI Assistant disabled
+    // Go( &KICAD_MANAGER_CONTROL::ShowAiAssistant,    KICAD_MANAGER_ACTIONS::showAiAssistant.MakeEvent() );
 }

@@ -1504,6 +1504,12 @@ void DIALOG_SHIM::unregisterUnitBinders( wxWindow* aWindow )
 }
 
 
+void DIALOG_SHIM::disableCloseHandler()
+{
+    Unbind( wxEVT_CLOSE_WINDOW, &DIALOG_SHIM::OnCloseWindow, this );
+}
+
+
 void DIALOG_SHIM::OnCloseWindow( wxCloseEvent& aEvent )
 {
     wxString msg = wxString::Format( "Closing dialog %s", GetTitle() );

@@ -35,6 +35,7 @@
 #include <pcb_painter.h>
 #include <connectivity/connectivity_data.h>
 #include <drc/drc_engine.h>
+#include <dialogs/dialog_ai_layout_analysis.h>
 #include <dialogs/dialog_board_statistics.h>
 #include <dialogs/dialog_book_reporter.h>
 #include <dialogs/panel_setup_rules_base.h>
@@ -152,6 +153,23 @@ int BOARD_INSPECTION_TOOL::ShowBoardStatistics( const TOOL_EVENT& aEvent )
 {
     DIALOG_BOARD_STATISTICS dialog( m_frame );
     dialog.ShowModal();
+    return 0;
+}
+
+
+int BOARD_INSPECTION_TOOL::AiLayoutAnalysis( const TOOL_EVENT& aEvent )
+{
+    wxUnusedVar( aEvent );
+
+    if( m_aiLayoutAnalysis )
+    {
+        m_aiLayoutAnalysis->Show( true );
+        m_aiLayoutAnalysis->Raise();
+        return 0;
+    }
+
+    m_aiLayoutAnalysis = new DIALOG_AI_LAYOUT_ANALYSIS( m_frame );
+    m_aiLayoutAnalysis->Show( true );
     return 0;
 }
 
@@ -2715,7 +2733,8 @@ void BOARD_INSPECTION_TOOL::setTransitions()
     Go( &BOARD_INSPECTION_TOOL::UpdateLocalRatsnest, PCB_ACTIONS::updateLocalRatsnest.MakeEvent() );
 
     Go( &BOARD_INSPECTION_TOOL::ShowBoardStatistics, PCB_ACTIONS::boardStatistics.MakeEvent() );
-    Go( &BOARD_INSPECTION_TOOL::InspectClearance,    PCB_ACTIONS::inspectClearance.MakeEvent() );
+    Go( &BOARD_INSPECTION_TOOL::AiLayoutAnalysis,  PCB_ACTIONS::aiLayoutAnalysis.MakeEvent() );
+    Go( &BOARD_INSPECTION_TOOL::InspectClearance,  PCB_ACTIONS::inspectClearance.MakeEvent() );
     Go( &BOARD_INSPECTION_TOOL::InspectConstraints,  PCB_ACTIONS::inspectConstraints.MakeEvent() );
     Go( &BOARD_INSPECTION_TOOL::DiffFootprint,       PCB_ACTIONS::diffFootprint.MakeEvent() );
     Go( &BOARD_INSPECTION_TOOL::ShowFootprintLinks,  PCB_ACTIONS::showFootprintAssociations.MakeEvent() );

@@ -30,6 +30,7 @@
 
 
 class KICAD_MANAGER_FRAME;
+class DIALOG_AI_ASSISTANT;
 
 
 /**
@@ -74,6 +75,7 @@ public:
 
     int ShowDesignBlockLibTable( const TOOL_EVENT& aEvent );
     int ShowPluginManager( const TOOL_EVENT& aEvent );
+    int ShowAiAssistant( const TOOL_EVENT& aEvent );
 
     ///< Set up handlers for various events.
     void setTransitions() override;
@@ -88,6 +90,7 @@ private:
 private:
     KICAD_MANAGER_FRAME* m_frame;           ///< Pointer to the currently used edit/draw frame.
     bool                 m_inShowPlayer;    ///< Re-entrancy guard
+    DIALOG_AI_ASSISTANT* m_aiAssistant = nullptr;
 };
 
 #endif
