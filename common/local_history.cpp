@@ -191,12 +191,9 @@ static bool commitSnapshotForProject( const wxString& aProjectPath, const std::v
                                       const wxString& aTitle );
 
 
-// Single point of control: incremental git history is active only when the user
-// has selected BACKUP_FORMAT::INCREMENTAL.  In zip mode we leave any pre-existing
-// .history dormant on disk and skip all write/commit operations so we do not
-// keep extending a history the user has switched off.  Read-only paths
-// (HistoryExists, RestoreCommit, ShowRestoreDialog) intentionally bypass this
-// gate so users can still browse dormant history after switching back.
+// Automatic incremental backups follow the selected backup format. Explicit schematic
+// versions use the same store independently of these automatic-backup preferences.
+// Read-only paths also bypass this gate so dormant history remains browsable.
 static bool formatUsesIncrementalHistory()
 {
     return Pgm().GetCommonSettings()->m_Backup.format == BACKUP_FORMAT::INCREMENTAL;
@@ -917,10 +914,16 @@ bool LOCAL_HISTORY::CommitPending()
 
 bool LOCAL_HISTORY::Init( const wxString& aProjectPath )
 {
+    return Init( aProjectPath, false );
+}
+
+
+bool LOCAL_HISTORY::Init( const wxString& aProjectPath, bool aForce )
+{
     if( !isProjectDirectory( aProjectPath ) )
         return false;
 
-    if( !Pgm().GetCommonSettings()->m_Backup.enabled || !formatUsesIncrementalHistory() )
+    if( !aForce && ( !Pgm().GetCommonSettings()->m_Backup.enabled || !formatUsesIncrementalHistory() ) )
         return true;
 
     wxString hist = historyPath( aProjectPath );
@@ -969,8 +972,9 @@ bool LOCAL_HISTORY::Init( const wxString& aProjectPath )
                               "recover from accidental changes or data loss.\n\n"
                               "You can browse and restore previous versions through KiCad's\n"
                               "File > Local History menu.\n\n"
-                              "To disable this feature:\n"
+                              "To disable automatic backups:\n"
                               "  Preferences > Common > Project Backup > Enable automatic backups\n\n"
+                              "Manual schematic versions are recorded independently of automatic backups.\n\n"
                               "This directory can be safely deleted if you no longer need the\n"
                               "history, but doing so will permanently remove all saved snapshots.\n" ) );
                 f.Close();
@@ -1271,7 +1275,8 @@ bool LOCAL_HISTORY::HistoryExists( const wxString& aProjectPath )
 
 bool LOCAL_HISTORY::TagSave( const wxString& aProjectPath, const wxString& aFileType )
 {
-    if( !Pgm().GetCommonSettings()->m_Backup.enabled || !formatUsesIncrementalHistory() )
+    if( aFileType != wxS( "sch" )
+        && ( !Pgm().GetCommonSettings()->m_Backup.enabled || !formatUsesIncrementalHistory() ) )
         return true;
 
     if( !isProjectDirectory( aProjectPath ) )
@@ -1294,13 +1299,31 @@ bool LOCAL_HISTORY::TagSave( const wxString& aProjectPath, const wxString& aFile
     if( git_reference_name_to_id( &head, repo, "HEAD" ) != 0 )
         return false;
 
+    wxString lastName = wxS( "Last_Save_" ) + aFileType;
+    git_reference* lastRef = nullptr;
+
+    if( git_reference_lookup( &lastRef, repo, ( wxS( "refs/tags/" ) + lastName ).utf8_str() ) == 0 )
+    {
+        const git_oid* target = git_reference_target( lastRef );
+        bool alreadyTagged = target && git_oid_equal( target, &head );
+        git_reference_free( lastRef );
+
+        if( alreadyTagged )
+            return true;
+    }
+
     wxString tagName;
     int i = 1;
     git_reference* ref = nullptr;
     do
     {
         tagName.Printf( wxS( "Save_%s_%d" ), aFileType, i++ );
-    } while( git_reference_lookup( &ref, repo, ( wxS( "refs/tags/" ) + tagName ).mb_str().data() ) == 0 );
+        if( git_reference_lookup( &ref, repo, ( wxS( "refs/tags/" ) + tagName ).mb_str().data() ) != 0 )
+            break;
+
+        git_reference_free( ref );
+        ref = nullptr;
+    } while( true );
 
     git_oid tag_oid;
     git_object* head_obj = nullptr;
@@ -1308,8 +1331,6 @@ bool LOCAL_HISTORY::TagSave( const wxString& aProjectPath, const wxString& aFile
     git_tag_create_lightweight( &tag_oid, repo, tagName.mb_str().data(), head_obj, 0 );
     git_object_free( head_obj );
 
-    wxString lastName;
-    lastName.Printf( wxS( "Last_Save_%s" ), aFileType );
     if( git_reference_lookup( &ref, repo, ( wxS( "refs/tags/" ) + lastName ).mb_str().data() ) == 0 )
     {
         git_reference_delete( ref );
@@ -2763,7 +2784,7 @@ std::vector<LOCAL_HISTORY_SNAPSHOT_INFO> LOCAL_HISTORY::LoadSnapshots( const wxS
         return snapshots;
     }
 
-    git_revwalk_sorting( walk, GIT_SORT_TIME );
+    git_revwalk_sorting( walk, GIT_SORT_TOPOLOGICAL | GIT_SORT_TIME );
     git_revwalk_push_head( walk );
 
     git_oid oid;
@@ -2814,4 +2835,365 @@ std::vector<LOCAL_HISTORY_SNAPSHOT_INFO> LOCAL_HISTORY::LoadSnapshots( const wxS
     git_revwalk_free( walk );
     git_repository_free( repo );
     return snapshots;
+}
+
+
+namespace
+{
+bool isSchematicHistoryPath( const wxString& aPath )
+{
+    wxFileName path( aPath );
+
+    if( !path.IsOk() || path.IsAbsolute()
+        || path.GetExt() != FILEEXT::KiCadSchematicFileExtension )
+        return false;
+
+    for( const wxString& dir : path.GetDirs() )
+    {
+        if( dir == wxS( ".." ) || dir == wxS( ".git" ) || dir == wxS( ".history" ) )
+            return false;
+    }
+
+    return true;
+}
+
+using HISTORY_REPO = std::unique_ptr<git_repository, decltype( &git_repository_free )>;
+using HISTORY_COMMIT = std::unique_ptr<git_commit, decltype( &git_commit_free )>;
+using HISTORY_TREE = std::unique_ptr<git_tree, decltype( &git_tree_free )>;
+}
+
+
+bool LOCAL_HISTORY::CommitSchematicSnapshot( const wxString& aProjectPath,
+                                             const std::vector<wxString>& aFiles,
+                                             const wxString& aTitle )
+{
+    WaitForPendingSave();
+
+    if( !Init( aProjectPath, true ) )
+        return false;
+
+    std::vector<wxString> files;
+
+    for( const wxString& file : aFiles )
+    {
+        wxFileName path( file );
+
+        if( !path.IsAbsolute() || !path.FileExists() || !path.MakeRelativeTo( aProjectPath )
+            || !isSchematicHistoryPath( path.GetFullPath() ) )
+            continue;
+
+        files.push_back( file );
+    }
+
+    if( files.empty() )
+        return false;
+
+    {
+        HISTORY_LOCK_MANAGER lock( aProjectPath );
+
+        if( !lock.IsLocked() )
+            return false;
+
+        if( commitSnapshotWithLock( lock.GetRepository(), lock.GetIndex(), historyPath( aProjectPath ),
+                                    wxFileName( aProjectPath, wxEmptyString ).GetPath(), files,
+                                    aTitle ) == SNAPSHOT_COMMIT_RESULT::Error )
+            return false;
+    }
+
+    // Keep manual versions when the automatic history size limit is enforced.
+    TagSave( aProjectPath, wxS( "sch" ) );
+    return true;
+}
+
+
+std::vector<LOCAL_HISTORY_SNAPSHOT_INFO>
+LOCAL_HISTORY::GetSchematicSnapshots( const wxString& aProjectPath )
+{
+    WaitForPendingSave();
+    std::vector<LOCAL_HISTORY_SNAPSHOT_INFO> result;
+    git_repository* rawRepo = nullptr;
+
+    if( git_repository_open( &rawRepo, historyPath( aProjectPath ).utf8_str() ) != 0 )
+        return result;
+
+    HISTORY_REPO repo( rawRepo, &git_repository_free );
+
+    for( LOCAL_HISTORY_SNAPSHOT_INFO& info : LoadSnapshots( aProjectPath ) )
+    {
+        git_oid id;
+        git_commit* rawCommit = nullptr;
+
+        if( git_oid_fromstr( &id, info.hash.utf8_str() ) != 0
+            || git_commit_lookup( &rawCommit, repo.get(), &id ) != 0 )
+            continue;
+
+        HISTORY_COMMIT commit( rawCommit, &git_commit_free );
+        git_tree* rawTree = nullptr;
+
+        if( git_commit_tree( &rawTree, commit.get() ) != 0 )
+            continue;
+
+        HISTORY_TREE tree( rawTree, &git_tree_free );
+        HISTORY_COMMIT parent( nullptr, &git_commit_free );
+        HISTORY_TREE parentTree( nullptr, &git_tree_free );
+
+        if( git_commit_parentcount( commit.get() ) )
+        {
+            git_commit* rawParent = nullptr;
+            git_tree* rawParentTree = nullptr;
+
+            if( git_commit_parent( &rawParent, commit.get(), 0 ) != 0 )
+                continue;
+
+            parent.reset( rawParent );
+
+            if( git_commit_tree( &rawParentTree, parent.get() ) != 0 )
+                continue;
+
+            parentTree.reset( rawParentTree );
+        }
+
+        git_diff* rawDiff = nullptr;
+
+        if( git_diff_tree_to_tree( &rawDiff, repo.get(), parentTree.get(), tree.get(), nullptr ) != 0 )
+            continue;
+
+        std::unique_ptr<git_diff, decltype( &git_diff_free )> diff( rawDiff, &git_diff_free );
+        info.changedFiles.clear();
+
+        for( size_t i = 0; i < git_diff_num_deltas( diff.get() ); ++i )
+        {
+            const git_diff_delta* delta = git_diff_get_delta( diff.get(), i );
+            wxString path = wxString::FromUTF8( delta->new_file.path );
+
+            if( isSchematicHistoryPath( path ) )
+                info.changedFiles.push_back( path );
+        }
+
+        info.filesChanged = static_cast<int>( info.changedFiles.size() );
+
+        if( info.filesChanged )
+            result.push_back( std::move( info ) );
+    }
+
+    return result;
+}
+
+
+bool LOCAL_HISTORY::ReadSchematicSnapshot( const wxString& aProjectPath, const wxString& aHash,
+                                           std::map<wxString, std::string>& aFiles )
+{
+    WaitForPendingSave();
+    git_repository* rawRepo = nullptr;
+
+    if( git_repository_open( &rawRepo, historyPath( aProjectPath ).utf8_str() ) != 0 )
+        return false;
+
+    HISTORY_REPO repo( rawRepo, &git_repository_free );
+    git_oid id;
+    git_commit* rawCommit = nullptr;
+
+    if( git_oid_fromstr( &id, aHash.utf8_str() ) != 0
+        || git_commit_lookup( &rawCommit, repo.get(), &id ) != 0 )
+        return false;
+
+    HISTORY_COMMIT commit( rawCommit, &git_commit_free );
+    git_tree* rawTree = nullptr;
+
+    if( git_commit_tree( &rawTree, commit.get() ) != 0 )
+        return false;
+
+    HISTORY_TREE tree( rawTree, &git_tree_free );
+    std::map<wxString, std::string> files;
+    std::pair<git_repository*, decltype( files )*> context( repo.get(), &files );
+
+    int rc = git_tree_walk( tree.get(), GIT_TREEWALK_PRE,
+            []( const char* root, const git_tree_entry* entry, void* payload ) -> int
+            {
+                auto& ctx = *static_cast<decltype( context )*>( payload );
+                wxString path = wxString::FromUTF8( root )
+                                + wxString::FromUTF8( git_tree_entry_name( entry ) );
+
+                if( !isSchematicHistoryPath( path )
+                    || git_tree_entry_filemode( entry ) != GIT_FILEMODE_BLOB )
+                    return 0;
+
+                git_blob* blob = nullptr;
+
+                if( git_blob_lookup( &blob, ctx.first, git_tree_entry_id( entry ) ) != 0 )
+                    return -1;
+
+                ( *ctx.second )[path] = std::string( static_cast<const char*>( git_blob_rawcontent( blob ) ),
+                                                   git_blob_rawsize( blob ) );
+                git_blob_free( blob );
+                return 0;
+            }, &context );
+
+    if( rc != 0 )
+        return false;
+
+    aFiles.swap( files );
+    return true;
+}
+
+
+bool LOCAL_HISTORY::RestoreSchematicSnapshot( const wxString& aProjectPath, const wxString& aHash,
+                                              const std::vector<wxString>& aRelativePaths,
+                                              wxString& aError, const wxString& aEditorFile )
+{
+    aError.clear();
+    std::map<wxString, std::string> snapshot;
+
+    if( !ReadSchematicSnapshot( aProjectPath, aHash, snapshot ) )
+    {
+        aError = _( "Could not read the selected schematic version." );
+        return false;
+    }
+
+    struct RESTORE_FILE
+    {
+        wxString path;
+        std::string before;
+        std::string after;
+        bool existed;
+    };
+
+    std::vector<RESTORE_FILE> files;
+    std::vector<wxString> existingPaths;
+
+    // Validate and read every destination before touching the first file.
+    for( const wxString& rel : aRelativePaths )
+    {
+        auto it = snapshot.find( rel );
+
+        if( !isSchematicHistoryPath( rel ) || it == snapshot.end() )
+        {
+            aError = _( "The selected version contains an invalid schematic path." );
+            return false;
+        }
+
+        RESTORE_FILE file;
+        file.path = joinHistoryDestination( aProjectPath, rel );
+
+        wxFileName lockFile( file.path );
+        lockFile.SetName( FILEEXT::LockFilePrefix + lockFile.GetName() );
+        lockFile.SetExt( lockFile.GetExt() + wxS( "." ) + FILEEXT::LockFileExtension );
+
+        if( wxFileExists( lockFile.GetFullPath() )
+            && ( aEditorFile.IsEmpty() || !wxFileName( file.path ).SameAs( wxFileName( aEditorFile ) ) ) )
+        {
+            aError = wxString::Format( _( "Cannot restore '%s' because it is open in another editor." ), file.path );
+            return false;
+        }
+
+        file.after = it->second;
+        file.existed = wxFileExists( file.path );
+
+        if( file.existed )
+        {
+            wxFFile source( file.path, wxS( "rb" ) );
+
+            if( !source.IsOpened() || source.Length() < 0 || !wxFileName::IsFileWritable( file.path ) )
+            {
+                aError = wxString::Format( _( "Cannot read or write '%s'." ), file.path );
+                return false;
+            }
+
+            file.before.resize( static_cast<size_t>( source.Length() ) );
+
+            if( source.Read( file.before.data(), file.before.size() ) != file.before.size() )
+            {
+                aError = wxString::Format( _( "Cannot read '%s'." ), file.path );
+                return false;
+            }
+
+            existingPaths.push_back( file.path );
+        }
+
+        files.push_back( std::move( file ) );
+    }
+
+    if( files.empty() )
+    {
+        aError = _( "The selected version has no schematic files to restore." );
+        return false;
+    }
+
+    HISTORY_LOCK_MANAGER lock( aProjectPath );
+
+    if( !lock.IsLocked() )
+    {
+        aError = lock.GetLockError();
+        return false;
+    }
+
+    wxString projectPath = wxFileName( aProjectPath, wxEmptyString ).GetPath();
+
+    if( !existingPaths.empty()
+        && commitSnapshotWithLock( lock.GetRepository(), lock.GetIndex(), historyPath( aProjectPath ),
+                                    projectPath, existingPaths, wxS( "SCH Save before restore" ) )
+                == SNAPSHOT_COMMIT_RESULT::Error )
+    {
+        aError = _( "Could not preserve the current schematic version." );
+        return false;
+    }
+
+    std::vector<wxString> restoredPaths;
+
+    auto rollback = [&]()
+    {
+        for( size_t i = 0; i < restoredPaths.size(); ++i )
+        {
+            const RESTORE_FILE& file = files[i];
+            wxString error;
+            bool ok = file.existed
+                              ? KIPLATFORM::IO::AtomicWriteFile( file.path, file.before.data(),
+                                                                file.before.size(), &error )
+                              : !wxFileExists( file.path ) || wxRemoveFile( file.path );
+
+            if( !ok )
+                aError += wxS( "\n" ) + wxString::Format( _( "Could not roll back '%s'." ), file.path );
+        }
+
+        // A failed commit must not leave restored content staged for the next save.
+        git_object* head = nullptr;
+
+        if( git_revparse_single( &head, lock.GetRepository(), "HEAD^{tree}" ) == 0 )
+        {
+            git_index_read_tree( lock.GetIndex(), reinterpret_cast<git_tree*>( head ) );
+            git_index_write( lock.GetIndex() );
+            git_object_free( head );
+        }
+    };
+
+    for( const RESTORE_FILE& file : files )
+    {
+        if( !PATHS::EnsurePathExists( wxFileName( file.path ).GetPath() ) )
+        {
+            aError = wxString::Format( _( "Cannot create the directory for '%s'." ), file.path );
+            rollback();
+            return false;
+        }
+
+        // AtomicWriteFile can report failure after the rename (directory fsync failed),
+        // so include the attempted destination in rollback even on a failed write.
+        restoredPaths.push_back( file.path );
+
+        if( !KIPLATFORM::IO::AtomicWriteFile( file.path, file.after.data(), file.after.size(), &aError ) )
+        {
+            rollback();
+            return false;
+        }
+    }
+
+    if( commitSnapshotWithLock( lock.GetRepository(), lock.GetIndex(), historyPath( aProjectPath ),
+                                projectPath, restoredPaths, wxS( "SCH Restore " ) + aHash.Left( 8 ) )
+                == SNAPSHOT_COMMIT_RESULT::Error )
+    {
+        aError = _( "Could not record the restored schematic version." );
+        rollback();
+        return false;
+    }
+
+    return true;
 }

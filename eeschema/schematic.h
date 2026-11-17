@@ -88,7 +88,8 @@ enum SCH_CLEANUP_FLAGS
 class SCHEMATIC : public EDA_ITEM, public EMBEDDED_FILES, public PROJECT::_ELEM
 {
 public:
-    SCHEMATIC( PROJECT* aPrj );
+    /** Preview models do not install editor property listeners or change global editor state. */
+    SCHEMATIC( PROJECT* aPrj, bool aForPreview = false );
 
     virtual ~SCHEMATIC();
 
@@ -545,10 +546,13 @@ public:
      * @param aProjectPath The path to check against this schematic's project path
      * @param aFileData Output vector to append serialized data for history inclusion
      */
-    void SaveToHistory( const wxString& aProjectPath, std::vector<HISTORY_FILE_DATA>& aFileData );
+    void SaveToHistory( const wxString& aProjectPath, std::vector<HISTORY_FILE_DATA>& aFileData,
+                         bool aFullSnapshot = false );
 
 private:
     friend class SCH_EDIT_FRAME;
+
+    bool m_forPreview = false;
 
     template <typename Func, typename... Args>
     void InvokeListeners( Func&& aFunc, Args&&... args )

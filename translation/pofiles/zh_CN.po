@@ -2738,9 +2738,8 @@ msgid "File"
 msgstr "文件"
 
 #: common/dialogs/dialog_autosave_recovery.cpp:46
-#, fuzzy
 msgid "Saved version"
-msgstr "显示所有版本"
+msgstr "已保存版本"
 
 #: common/dialogs/dialog_autosave_recovery.cpp:47
 #, fuzzy
@@ -63495,8 +63494,6 @@ msgstr "KiCad 图框编辑器"
 #~ msgid "Changed"
 #~ msgstr "更改"
 
-#~ msgid "Added"
-#~ msgstr "已添加"
 
 #~ msgid "Conflicts detected during rebase"
 #~ msgstr "检测到变基冲突"
@@ -70645,8 +70642,6 @@ msgstr "KiCad 图框编辑器"
 #~ msgid "Comp"
 #~ msgstr "组件"
 
-#~ msgid "Versions"
-#~ msgstr "版本"
 
 #~ msgid "Print the contents of the file"
 #~ msgstr "打印文件的内容"
@@ -77692,3 +77687,390 @@ msgstr "KiCad 图框编辑器"
 
 #~ msgid "Save DRC Report File"
 #~ msgstr "保存 DRC 报告文件"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Schematic Version History"
+msgstr "原理图版本历史"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Version History..."
+msgstr "版本历史..."
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Review schematic versions, component changes, and restore a saved version"
+msgstr "查看原理图版本和元器件变更，恢复已保存的版本"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Saved versions, component changes, and read-only previews."
+msgstr "保存版本，查看变更，随时回看原理图。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Versions"
+msgstr "版本记录"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Saved at"
+msgstr "保存时间"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Restored version"
+msgstr "恢复的版本"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Automatic save"
+msgstr "自动保存"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Before restore"
+msgstr "恢复前的版本"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Schematic snapshot"
+msgstr "原理图版本"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Select a version to review its changes."
+msgstr "选择一个版本，查看它的变更内容。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "No saved versions yet"
+msgstr "还没有版本记录"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Save your schematic to create its first version."
+msgstr "保存原理图后，这里会显示版本记录。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Compare with:"
+msgstr "对比版本："
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Added"
+msgstr "新增"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Removed"
+msgstr "删除"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Locate in Current Schematic"
+msgstr "在当前原理图中定位"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Selected version"
+msgstr "所选版本"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Comparison version"
+msgstr "对比版本"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Current schematic"
+msgstr "当前原理图"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Fit Sheet"
+msgstr "显示整页"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Read-only preview · Select a change to highlight it · Scroll to zoom"
+msgstr "只读预览 · 点击变更可定位高亮 · 滚轮缩放"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Restoring keeps your current version in history."
+msgstr "恢复前会保留当前版本，之后仍可切回来。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Restore This Version..."
+msgstr "恢复此版本..."
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Previous version"
+msgstr "上一版本"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Empty schematic (initial version)"
+msgstr "空白原理图（初始版本）"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Current schematic (including unsaved changes)"
+msgstr "当前原理图（包含未保存的更改）"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "No schematic object changes between these versions."
+msgstr "这两个版本的原理图内容没有变化。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "%d added   ·   %d removed   ·   %d modified"
+msgstr "新增 %d 项   ·   删除 %d 项   ·   修改 %d 项"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "This version could not be compared."
+msgstr "无法对比此版本。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "This side has no schematic to preview."
+msgstr "此版本没有可预览的原理图。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Preview unavailable: "
+msgstr "无法预览："
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid " (unit %s)"
+msgstr "（单元 %s）"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "No-connect marker"
+msgstr "未连接标记"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Bus entry"
+msgstr "总线入口"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Sheet %s"
+msgstr "子页面 %s"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Label %s"
+msgstr "标签 %s"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Global label %s"
+msgstr "全局标签 %s"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Hierarchical label %s"
+msgstr "层次标签 %s"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Text %s"
+msgstr "文本 %s"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Directive label"
+msgstr "指令标签"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Added %s: %s"
+msgstr "新增%s：%s"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Removed %s: %s"
+msgstr "删除%s：%s"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "%s position or appearance changed"
+msgstr "%s的位置或外观发生变化"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Rotation or mirroring changed"
+msgstr "旋转角度或镜像方向发生变化"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Endpoints or path changed"
+msgstr "连线端点或路径发生变化"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Include in bill of materials"
+msgstr "包含在物料清单中"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Include on board"
+msgstr "包含在电路板中"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Sheet instances or references"
+msgstr "页面实例或元器件位号"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Line appearance"
+msgstr "线条外观"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Text appearance"
+msgstr "文本外观"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "%s changed"
+msgstr "%s发生变化"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Properties or graphics changed"
+msgstr "属性或图形发生变化"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Symbol graphics or pin definitions changed"
+msgstr "元器件图形或引脚定义发生变化"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Page size"
+msgstr "页面尺寸"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Bus definitions"
+msgstr "总线定义"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Net chains"
+msgstr "网络链"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Save the schematic in a KiCad project to use version history."
+msgstr "请将原理图保存在 KiCad 工程中，再使用版本历史。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Restore this schematic version?"
+msgstr "恢复到这个原理图版本？"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Your current schematic, including unsaved changes, will be saved as a version first."
+msgstr "当前原理图（包括尚未保存的更改）会先保存为一个版本，之后仍可恢复。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Could not restore the schematic version."
+msgstr "无法恢复原理图版本。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Schematic saved, but its version could not be recorded."
+msgstr "原理图已保存，但未能记录版本历史。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Could not read the selected schematic version."
+msgstr "无法读取所选原理图版本。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "The selected version contains an invalid schematic path."
+msgstr "所选版本包含无效的原理图路径。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Cannot read or write '%s'."
+msgstr "无法读取或写入“%s”。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Cannot read '%s'."
+msgstr "无法读取“%s”。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "The selected version has no schematic files to restore."
+msgstr "所选版本没有可恢复的原理图文件。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Could not preserve the current schematic version."
+msgstr "无法保留当前原理图版本。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+#, c-format
+msgid "Could not roll back '%s'."
+msgstr "无法恢复“%s”的原内容。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp eeschema/sch_history_diff.cpp common/local_history.cpp
+msgid "Could not record the restored schematic version."
+msgstr "无法记录恢复后的原理图版本。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp common/local_history.cpp
+#, c-format
+msgid "Version %d · %s"
+msgstr "版本 %d · %s"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp common/local_history.cpp
+#, c-format
+msgid "Cannot create the directory for '%s'."
+msgstr "无法创建“%s”所在的目录。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp common/local_history.cpp
+#, c-format
+msgid "Cannot restore '%s' because it is open in another editor."
+msgstr "无法恢复“%s”：它已在其他编辑器中打开。"
+
+
+#: eeschema/dialogs/dialog_schematic_history.cpp common/local_history.cpp
+msgid "The version was restored, but the schematic could not be reopened."
+msgstr "版本已恢复，但无法重新打开原理图。"

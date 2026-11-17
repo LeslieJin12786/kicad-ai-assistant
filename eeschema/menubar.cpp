@@ -93,6 +93,7 @@ void SCH_EDIT_FRAME::doReCreateMenuBar()
         fileMenu->Add( SCH_ACTIONS::saveCurrSheetCopyAs );
 
     fileMenu->Add( ACTIONS::revert );
+    fileMenu->Add( SCH_ACTIONS::schematicHistory );
 
     fileMenu->AppendSeparator();
 

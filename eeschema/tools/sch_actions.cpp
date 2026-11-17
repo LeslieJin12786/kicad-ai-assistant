@@ -42,6 +42,13 @@ class DESIGN_BLOCK;
 
 // clang-format off
 
+TOOL_ACTION SCH_ACTIONS::schematicHistory( TOOL_ACTION_ARGS()
+        .Name( "eeschema.EditorControl.schematicHistory" )
+        .Scope( AS_GLOBAL )
+        .FriendlyName( _( "Version History..." ) )
+        .Tooltip( _( "Review schematic versions, component changes, and restore a saved version" ) )
+        .Icon( BITMAPS::recent ) );
+
 // SCH_INSPECTION_TOOL
 //
 TOOL_ACTION SCH_ACTIONS::runERC( TOOL_ACTION_ARGS()

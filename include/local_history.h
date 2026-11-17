@@ -79,6 +79,28 @@ public:
     /** Initialize the local history repository for the given project path. */
     bool Init( const wxString& aProjectPath );
 
+    /** Explicit schematic versions may initialize history even when automatic backups are off. */
+    bool Init( const wxString& aProjectPath, bool aForce );
+
+    /** Record a manual schematic version, independently of automatic backup preferences.
+     *  Only the supplied on-disk schematic files are staged. Unchanged saves are no-ops. */
+    bool CommitSchematicSnapshot( const wxString& aProjectPath,
+                                  const std::vector<wxString>& aFiles,
+                                  const wxString& aTitle = wxS( "SCH Save" ) );
+
+    /** List versions that changed schematic files, newest first. */
+    std::vector<LOCAL_HISTORY_SNAPSHOT_INFO> GetSchematicSnapshots( const wxString& aProjectPath );
+
+    /** Read schematic blobs without checking out or modifying any project files. */
+    bool ReadSchematicSnapshot( const wxString& aProjectPath, const wxString& aHash,
+                                std::map<wxString, std::string>& aFiles );
+
+    /** Restore only the supplied schematic paths, retaining the current state in history.
+     *  Failed writes are rolled back. Files absent from the target are left on disk. */
+    bool RestoreSchematicSnapshot( const wxString& aProjectPath, const wxString& aHash,
+                                   const std::vector<wxString>& aRelativePaths,
+                                   wxString& aError, const wxString& aEditorFile = wxEmptyString );
+
     /** Commit the given files to the local history repository. */
     bool CommitSnapshot( const std::vector<wxString>& aFiles, const wxString& aTitle );
 

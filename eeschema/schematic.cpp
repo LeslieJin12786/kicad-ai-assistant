@@ -69,15 +69,17 @@
 
 bool SCHEMATIC::m_IsSchematicExists = false;
 
-SCHEMATIC::SCHEMATIC( PROJECT* aPrj ) :
+SCHEMATIC::SCHEMATIC( PROJECT* aPrj, bool aForPreview ) :
         EDA_ITEM( nullptr, SCHEMATIC_T ),
+        m_forPreview( aForPreview ),
         m_project( nullptr ),
         m_rootSheet( nullptr ),
         m_schematicHolder( nullptr )
 {
     m_currentSheet = new SCH_SHEET_PATH();
     m_connectionGraph = new CONNECTION_GRAPH( this );
-    m_IsSchematicExists = true;
+    if( !m_forPreview )
+        m_IsSchematicExists = true;
 
     SetProject( aPrj );
 
@@ -86,7 +88,8 @@ SCHEMATIC::SCHEMATIC( PROJECT* aPrj ) :
     m_textVarAdapter = std::make_unique<SCHEMATIC_TEXT_VAR_ADAPTER>( *this );
     AddListener( m_textVarAdapter.get() );
 
-    PROPERTY_MANAGER::Instance().RegisterListener(
+    if( !m_forPreview )
+        PROPERTY_MANAGER::Instance().RegisterListener(
             TYPE_HASH( SCH_FIELD ),
             [&]( INSPECTABLE* aItem, PROPERTY_BASE* aProperty, COMMIT* aCommit )
             {
@@ -155,12 +158,20 @@ SCHEMATIC::SCHEMATIC( PROJECT* aPrj ) :
 
 SCHEMATIC::~SCHEMATIC()
 {
-    PROPERTY_MANAGER::Instance().UnregisterListeners( TYPE_HASH( SCH_FIELD ) );
+    if( !m_forPreview )
+        PROPERTY_MANAGER::Instance().UnregisterListeners( TYPE_HASH( SCH_FIELD ) );
+
+    if( m_forPreview )
+    {
+        delete m_rootSheet;
+        m_rootSheet = nullptr;
+    }
 
     delete m_currentSheet;
     delete m_connectionGraph;
 
-    m_IsSchematicExists = false;
+    if( !m_forPreview )
+        m_IsSchematicExists = false;
 }
 
 
@@ -2371,7 +2382,8 @@ void SCHEMATIC::LoadVariants()
 }
 
 
-void SCHEMATIC::SaveToHistory( const wxString& aProjectPath, std::vector<HISTORY_FILE_DATA>& aFileData )
+void SCHEMATIC::SaveToHistory( const wxString& aProjectPath, std::vector<HISTORY_FILE_DATA>& aFileData,
+                              bool aFullSnapshot )
 {
     if( !IsValid() )
         return;
@@ -2405,7 +2417,7 @@ void SCHEMATIC::SaveToHistory( const wxString& aProjectPath, std::vector<HISTORY
     // avoids spurious _autosave-* files.  In INCREMENTAL mode the manual-save flow
     // clears dirty flags before calling here, so filtering would skip the whole
     // snapshot.  Git's diff-against-HEAD check rejects no-op commits there anyway.
-    bool filterClean = Pgm().GetCommonSettings()->m_Backup.format == BACKUP_FORMAT::ZIP;
+    bool filterClean = !aFullSnapshot && Pgm().GetCommonSettings()->m_Backup.format == BACKUP_FORMAT::ZIP;
 
     for( const SCH_SHEET_PATH& path : sheetList )
     {

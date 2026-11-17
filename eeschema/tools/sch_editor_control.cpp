@@ -32,6 +32,8 @@
 #include <connection_graph.h>
 #include <design_block.h>
 #include <dialogs/dialog_symbol_fields_table.h>
+#include <dialogs/dialog_schematic_history.h>
+#include <local_history.h>
 #include <dialogs/dialog_eeschema_page_settings.h>
 #include <dialogs/dialog_paste_special.h>
 #include <dialogs/dialog_plot_schematic.h>
@@ -491,6 +493,71 @@ int SCH_EDITOR_CONTROL::Revert( const TOOL_EVENT& aEvent )
     m_frame->ReleaseFile();
     m_frame->OpenProjectFiles( std::vector<wxString>( 1, schematic.GetFileName() ), KICTL_REVERT );
 
+    return 0;
+}
+
+
+int SCH_EDITOR_CONTROL::ShowSchematicHistory( const TOOL_EVENT& aEvent )
+{
+    if( m_frame->Prj().IsNullProject() )
+    {
+        DisplayInfoMessage( m_frame, _( "Save the schematic in a KiCad project to use version history." ) );
+        return 0;
+    }
+
+    m_frame->RecordSchematicVersion();
+    wxString hash;
+    wxString uuid;
+    std::vector<wxString> restorePaths;
+    int result;
+
+    // Destroy the preview model before reloading the editor's schematic.
+    {
+        DIALOG_SCHEMATIC_HISTORY dialog( m_frame );
+        result = dialog.ShowModal();
+        hash = dialog.GetSelectedHash();
+        uuid = dialog.GetSelectedItemUuid();
+        restorePaths = dialog.GetRestorePaths();
+    }
+
+    if( result == wxID_APPLY && !uuid.IsEmpty() )
+    {
+        SCH_SHEET_PATH path;
+        SCH_ITEM* item = m_frame->Schematic().ResolveItem( KIID( uuid ), &path, true );
+
+        if( item )
+        {
+            m_toolMgr->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, &path );
+            m_frame->FocusOnItem( item );
+        }
+
+        return 0;
+    }
+
+    if( result != wxID_OK || hash.IsEmpty() || restorePaths.empty() )
+        return 0;
+
+    wxString message = _( "Restore this schematic version?" );
+    message += wxS( "\n\n" )
+               + _( "Your current schematic, including unsaved changes, will be saved as a version first." );
+
+    if( !IsOK( m_frame, message ) || !m_frame->SaveProject() || !m_frame->RecordSchematicVersion() )
+        return 0;
+
+    wxString error;
+    wxString file = m_frame->Schematic().GetFileName();
+
+    if( !m_frame->Kiway().LocalHistory().RestoreSchematicSnapshot( m_frame->Prj().GetProjectPath(),
+                                                                  hash, restorePaths, error, file ) )
+    {
+        DisplayErrorMessage( m_frame, _( "Could not restore the schematic version." ), error );
+        return 0;
+    }
+
+    m_frame->Kiway().LocalHistory().TagSave( m_frame->Prj().GetProjectPath(), wxS( "sch" ) );
+    m_frame->ReleaseFile();
+    if( !m_frame->OpenProjectFiles( { file }, KICTL_REVERT ) )
+        DisplayErrorMessage( m_frame, _( "The version was restored, but the schematic could not be reopened." ) );
     return 0;
 }
 
@@ -3922,6 +3989,7 @@ void SCH_EDITOR_CONTROL::setTransitions()
     Go( &SCH_EDITOR_CONTROL::SaveAs,                  ACTIONS::saveAs.MakeEvent() );
     Go( &SCH_EDITOR_CONTROL::SaveCurrSheetCopyAs,     SCH_ACTIONS::saveCurrSheetCopyAs.MakeEvent() );
     Go( &SCH_EDITOR_CONTROL::Revert,                  ACTIONS::revert.MakeEvent() );
+    Go( &SCH_EDITOR_CONTROL::ShowSchematicHistory,    SCH_ACTIONS::schematicHistory.MakeEvent() );
     Go( &SCH_EDITOR_CONTROL::ShowSchematicSetup,      SCH_ACTIONS::schematicSetup.MakeEvent() );
     Go( &SCH_EDITOR_CONTROL::PageSetup,               ACTIONS::pageSettings.MakeEvent() );
     Go( &SCH_EDITOR_CONTROL::Print,                   ACTIONS::print.MakeEvent() );

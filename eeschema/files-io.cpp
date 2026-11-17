@@ -859,6 +859,10 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
 
     m_remoteSymbolPane->BindWebViewLoaded();
 
+    // Capture the opening state so the first edit can be compared with the original.
+    if( !( aCtl & KICTL_REVERT ) )
+        RecordSchematicVersion();
+
     return true;
 }
 
@@ -1258,6 +1262,7 @@ bool SCH_EDIT_FRAME::SaveProject( bool aSaveAs )
     }
     else if( !IsContentModified() )
     {
+        RecordSchematicVersion();
         return true;
     }
 
@@ -1449,19 +1454,19 @@ bool SCH_EDIT_FRAME::SaveProject( bool aSaveAs )
         saveProjectSettings();
     }
 
-    // Record a full project snapshot so related files (symbols, libs, sheets) are captured.
+    // Record the saved schematic hierarchy, including each sheet's cached symbols.
     // Skip when running standalone without a project loaded - the save path can land
     // anywhere on the filesystem and there is no project context for a snapshot.
     if( success && !Prj().IsNullProject() )
     {
-        Kiway().LocalHistory().RunRegisteredSaversAndCommit( Prj().GetProjectPath(), wxS( "SCH Save" ), wxS( "sch" ) );
+        if( !RecordSchematicVersion() )
+            SetStatusText( _( "Schematic saved, but its version could not be recorded." ), 0 );
 
         // Drop the autosave files for the sheets we just persisted.  Scope to those
         // sources so other dirty sheets (and any open PCB) keep their autosaves until
         // they are saved themselves; otherwise a Save All across editors would lose
         // recovery data for files this save did not write.
-        // RunRegisteredSaversAndCommit above is a no-op when format is ZIP, and
-        // RemoveAutosaveFiles is conversely a no-op in INCREMENTAL mode.
+        // RemoveAutosaveFiles is a no-op in INCREMENTAL mode.
         Kiway().LocalHistory().RemoveAutosaveFiles( Prj().GetProjectPath(), savedSheetPaths );
     }
 
@@ -1479,6 +1484,27 @@ bool SCH_EDIT_FRAME::SaveProject( bool aSaveAs )
         m_infoBar->Dismiss();
 
     return success;
+}
+
+
+bool SCH_EDIT_FRAME::RecordSchematicVersion()
+{
+    if( Prj().IsNullProject() || Prj().IsReadOnly() )
+        return true;
+
+    std::set<wxString> paths;
+
+    for( const SCH_SHEET_PATH& path : Schematic().Hierarchy() )
+    {
+        if( path.LastScreen() && wxFileExists( path.LastScreen()->GetFileName() ) )
+            paths.insert( path.LastScreen()->GetFileName() );
+    }
+
+    if( paths.empty() )
+        return true;
+
+    return Kiway().LocalHistory().CommitSchematicSnapshot( Prj().GetProjectPath(),
+                                                           { paths.begin(), paths.end() } );
 }
 
 

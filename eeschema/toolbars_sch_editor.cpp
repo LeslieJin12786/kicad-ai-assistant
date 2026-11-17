@@ -157,6 +157,7 @@ std::optional<TOOLBAR_CONFIGURATION> SCH_EDIT_TOOLBAR_SETTINGS::DefaultToolbarCo
         }
 
         config.AppendAction( ACTIONS::save );
+        config.AppendAction( SCH_ACTIONS::schematicHistory );
 
         config.AppendSeparator()
               .AppendAction( SCH_ACTIONS::schematicSetup );

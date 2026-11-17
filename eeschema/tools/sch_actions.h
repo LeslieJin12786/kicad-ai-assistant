@@ -41,6 +41,7 @@ class SCH_ACTIONS : public ACTIONS
 public:
     // Menu bar save curr sheet as command
     static TOOL_ACTION saveCurrSheetCopyAs;
+    static TOOL_ACTION schematicHistory;
 
     // Selection Tool
     /// Select the junction, wire or bus segment under the cursor.

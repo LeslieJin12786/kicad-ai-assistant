@@ -104,6 +104,7 @@ set( EESCHEMA_SCH_IO
     )
 
 set( EESCHEMA_DLGS
+    dialogs/dialog_schematic_history.cpp
     dialogs/dialog_annotate.cpp
     dialogs/dialog_annotate_base.cpp
     dialogs/dialog_bom.cpp
@@ -428,6 +429,7 @@ set( EESCHEMA_SRCS
     sch_reference_list.cpp
     sch_render_settings.cpp
     sch_screen.cpp
+    sch_history_diff.cpp
     sch_shape.cpp
     sch_rule_area.cpp
     sch_sheet.cpp

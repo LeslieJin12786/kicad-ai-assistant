@@ -57,6 +57,7 @@ public:
     int SaveCurrSheetCopyAs( const TOOL_EVENT& aEvent );
 
     int Revert( const TOOL_EVENT& aEvent );
+    int ShowSchematicHistory( const TOOL_EVENT& aEvent );
 
     int ShowSchematicSetup( const TOOL_EVENT& aEvent );
     int PageSetup( const TOOL_EVENT& aEvent );

@@ -487,6 +487,9 @@ public:
      */
     bool SaveProject( bool aSaveAs = false );
 
+    /** Capture the saved schematic hierarchy as a version (unchanged files are a no-op). */
+    bool RecordSchematicVersion();
+
     bool OpenProjectFiles( const std::vector<wxString>& aFileSet, int aCtl = 0 ) override;
 
     void SetSchematic( SCHEMATIC* aSchematic );
