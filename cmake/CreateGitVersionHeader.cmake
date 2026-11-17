@@ -75,7 +75,13 @@ macro( create_git_version_header _git_src_path )
     # Check to make sure 'git' command did not fail.  Otherwise fallback
     # to KiCadVersion.cmake as the revision level.
     if( _git_describe_result EQUAL 0 )
-        set( KICAD_VERSION "${_git_DESCRIBE}" )
+        if( _git_DESCRIBE MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+" )
+            set( KICAD_VERSION "${_git_DESCRIBE}" )
+        else()
+            # Fork tags such as aireview-1.0 still need a semantic version prefix
+            # for library versions and settings paths.
+            set( KICAD_VERSION "${KICAD_SEMANTIC_VERSION}-${_git_DESCRIBE}" )
+        endif()
     else()
         message( STATUS "git describe returned error ${_git_describe_result}: ${_git_describe_error}" )
     endif()
