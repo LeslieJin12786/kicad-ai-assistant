@@ -52,11 +52,17 @@ strip -o /d/kicad-install/bin/_eeschema.dll eeschema/_eeschema.dll
 # Full install (may fail on missing eeschema.exe — edit cmake_install.cmake to skip)
 cmake --install .
 
-# Run
-export PATH="/c/msys64/ucrt64/bin:/c/msys64/usr/bin:/d/kicad-install/bin:$PATH"
-/d/kicad-install/bin/kicad.exe
-/d/kicad-install/bin/pcbnew.exe
+# Check and run the verified installation
+powershell.exe -NoProfile -File "D:\kicad-install\Launch-KiCad.ps1" -Info
+powershell.exe -NoProfile -File "D:\kicad-install\Launch-KiCad.ps1"
 ```
+
+See `tools/windows/README.md` for deploying the launcher. On this machine,
+`D:\kicad-install\current-version.json` selects the verified version; the launcher
+configures its matching DLL, stock data, translation, and calculation backend paths.
+The older `D:\kicad-install\bin` installation does not contain schematic version history.
+Use the launcher and open editors from its project manager. A Git push updates source
+files; rebuilding and installing are required before an application change is available.
 
 ## Key APIs for AI Features
 

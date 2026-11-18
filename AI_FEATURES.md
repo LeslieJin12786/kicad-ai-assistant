@@ -47,3 +47,6 @@ cmake --install build
 ```
 
 运行安装目录里的主程序 `kicad.exe`，从主界面进入编辑器，确保使用同一套程序文件。
+
+Windows 上使用统一启动脚本配置 DLL、语言资源和计算书后端，方法见
+[Windows 启动说明](tools/windows/README.md)。通过脚本的 `-Info` 核对实际程序路径和已编译的源码提交。
